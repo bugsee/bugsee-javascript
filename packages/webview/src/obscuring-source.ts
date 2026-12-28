@@ -13,6 +13,7 @@ import {
   head,
   MapCtor,
   queryAll,
+  readyState,
   rectOf,
   SetCtor,
   setHas,
@@ -85,6 +86,9 @@ const MOTION_ENDS = [
  *  `MOTION_CAP_MS` past the last start event, so a lost end event cannot keep a timer alive. */
 const SAMPLE_MS = 100;
 const MOTION_CAP_MS = 5000;
+/** How often a document that is still parsing is swept for new shadow roots: about the longest a field in a root the
+ *  parser attaches stays bare. A sweep of 30,000 elements takes about 5 ms on a slow phone's worth of CPU. */
+const PARSE_MS = 100;
 /** Without ResizeObserver layout-only changes are caught by this poll (idle cost: one full-page shadow-root scan plus one query pair per period). */
 const BACKSTOP_MS = 1000;
 /** Form controls that raise a soft keyboard; a `.bugsee-hide` one is typed `text` (what the legacy script sent). */
@@ -296,6 +300,8 @@ export function createObscuringSource(opts: {
   };
   // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
   let lastSig: string | undefined;
+  /** The areas of this document as last posted, whoever posted them: what the end of a scroll's hold compares with. */
+  let sent: SecureArea[] | undefined;
   let unreadable = 0;
   let netted = false; // a whole-frame post stands, for a push path that threw
   /**
@@ -320,7 +326,8 @@ export function createObscuringSource(opts: {
   const recompute = (): void => {
     lastSig = undefined; // a posted set is no longer the baseline
     try {
-      onChange(collectToPost());
+      sent = collectToPost();
+      onChange(sent);
       netted = false;
     } catch (error) {
       fail(error);
@@ -342,6 +349,7 @@ export function createObscuringSource(opts: {
       const sig = JSONStringify(next) + layout;
       if (sig !== lastSig) {
         lastSig = sig;
+        sent = next;
         onChange(next);
       }
       netted = false;
@@ -401,6 +409,19 @@ export function createObscuringSource(opts: {
         arm(); // the post may have stopped the source
       }
     },
+    // Every scroll event posted: only what moved since the last one is news (a style rule, say).
+    settled: () => {
+      try {
+        const next = collectToPost();
+        if (JSONStringify(next) !== JSONStringify(sent)) {
+          lastSig = undefined; // as after any unconditional post
+          onChange(next);
+          netted = false;
+        }
+      } catch (error) {
+        fail(error);
+      }
+    },
     intersectionObserver: opts.intersectionObserver,
   });
   const pulse = (ms: number): void => {
@@ -442,6 +463,7 @@ export function createObscuringSource(opts: {
   };
   const onScroll = (): void => {
     if (started) {
+      watch.hold(); // before the collection, which would otherwise re-arm what this scroll holds
       recompute();
     }
   };
@@ -480,6 +502,14 @@ export function createObscuringSource(opts: {
   return {
     snapshot(): SecureArea[] {
       const now = areas();
+      try {
+        // Native may now hold another set than the one posted, so the end of a scroll hold must not compare with that one (#953).
+        if (JSONStringify(now) !== JSONStringify(sent)) {
+          sent = undefined;
+        }
+      } catch {
+        sent = undefined; // a page's own `toJSON`
+      }
       netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
       return now;
     },
@@ -618,6 +648,7 @@ export function createObscuringSource(opts: {
       observer?.observe(root, mutationOptions);
       watchMotion(root as Listenable, true);
     };
+    let found = 0; // roots the tracker has handed over, so a look that found none says nothing
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         try {
@@ -634,12 +665,16 @@ export function createObscuringSource(opts: {
           latchSensitiveReplacements(batch as Parameters<typeof latchSensitiveReplacements>[0]);
           // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
+          const before = found;
           for (let r = 0; r < batch.length; r += 1) {
             const came = (batch[r] as (typeof batch)[number]).addedNodes ?? [];
             const count = listLength(came);
             for (let a = 0; a < count; a += 1) {
               shadow.discover(came[a]);
             }
+          }
+          if (found !== before) {
+            opts.onDomChange?.(records); // again: a root just found may hold frames
           }
           if (headOnly(records)) {
             // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
@@ -676,15 +711,61 @@ export function createObscuringSource(opts: {
     }
     detach.push(
       shadow.subscribe((root) => {
+        found += 1;
         watch(root);
         pulse(0); // a new tree may already hold secure fields
       }),
     );
+    // DECLARATIVE ROOTS ON A LOADING PAGE (#920). `<template shadowrootmode>` attaches a root with no mutation and no
+    // `attachShadow` call, so a host already handled as an added node gains one unseen. Until the document is parsed,
+    // sweep it on a timer, and once more when it is. (A CLOSED declarative root answers `null`: nothing can find it.)
+    try {
+      if (readyState(document) === 'loading') {
+        let parsing = true;
+        const sweep = (): void => {
+          const before = found;
+          rediscover();
+          if (found !== before) {
+            opts.onDomChange?.();
+            refresh();
+          }
+        };
+        const end = (): void => {
+          parsing = false;
+          try {
+            clearInterval(timer); // the page's own function: one that throws must not get out, nor stop the rest
+          } catch (error) {
+            onError?.(error);
+          }
+          document.removeEventListener('DOMContentLoaded', look, true);
+        };
+        const look = (): void => {
+          if (!parsing) {
+            return; // ended, by a timer that could not be cleared or an event already on its way
+          }
+          try {
+            if (readyState(document) !== 'loading') {
+              end();
+            }
+            sweep();
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const timer = setInterval(look, PARSE_MS);
+        (timer as { unref?: () => void }).unref?.();
+        document.addEventListener('DOMContentLoaded', look, true);
+        detach.push(end);
+      }
+    } catch (error) {
+      fail(error); // the triggers below are still attached
+    }
     const options = { capture: true, passive: true };
     if (window !== undefined) {
       for (const type of WINDOW_EVENTS) {
-        window.addEventListener(type, recompute, options);
-        detach.push(() => window.removeEventListener(type, recompute, options));
+        const listener = type === 'scroll' ? onScroll : recompute;
+        window.addEventListener(type, listener, options);
+        detach.push(() => window.removeEventListener(type, listener, options));
       }
     }
     for (const type of DOCUMENT_EVENTS) {

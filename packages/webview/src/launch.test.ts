@@ -145,8 +145,11 @@ function fakeEventTarget() {
   };
 }
 
+// The rows of one Resource Timing callback cross as one `batch` (#915): its elements are entries like any other.
+const unbatched = (msgs: AnyMsg[]): AnyMsg[] =>
+  msgs.flatMap((m): AnyMsg[] => (m.k === 'batch' ? [...m.e] : [m]));
 const entriesOfType = (msgs: AnyMsg[], t: EntryMessage['t']): EntryMessage[] =>
-  msgs.filter((m): m is EntryMessage => m.k === 'entry' && m.t === t);
+  unbatched(msgs).filter((m): m is EntryMessage => m.k === 'entry' && m.t === t);
 
 // Send a native→JS control message through the exposed `__bugsee_bridge.control`.
 const sendControl = (
@@ -6559,12 +6562,14 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
       baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
     );
     o.deliver(entry());
-    const all = fake.msgs();
+    // the pair is one message on the sink
+    expect(fake.msgs().filter((m) => m.k === 'batch')).toHaveLength(1);
+    const all = unbatched(fake.msgs());
     const envelopes = entriesOfType(all, 'network').filter(
       (e) => (e.p as unknown as { data: { mechanism?: string } }).data.mechanism === 'resource',
     );
     expect(envelopes).toHaveLength(2);
-    // back to back: nothing else between the two rows on the sink
+    // back to back: nothing else between the two rows
     expect(all.indexOf(envelopes[1] as never) - all.indexOf(envelopes[0] as never)).toBe(1);
     const [b, c] = envelopes as unknown as Array<{
       mono: number;

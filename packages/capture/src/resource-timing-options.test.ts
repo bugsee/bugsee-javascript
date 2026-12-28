@@ -61,6 +61,13 @@ describe('resolveResourceTimingInstall', () => {
     expect(out.resourceTiming?.ratePerSecond).toBeCloseTo(1.31, 1); // 3 % of 1 MiB / 0.8 KB = 39 resources per 30 s
   });
 
+  it('passes group through, and leaves it out unless given', () => {
+    const group = (run: () => void) => run();
+    const base = { value: true, defaultOn: false, durationSec: 60 };
+    expect(resolveResourceTimingInstall({ ...base, group }).resourceTiming?.group).toBe(group);
+    expect(resolveResourceTimingInstall(base).resourceTiming).not.toHaveProperty('group');
+  });
+
   it('leaves urlKey and onLimit out unless given (browser capture never carries urlKey)', () => {
     const out = resolveResourceTimingInstall({ value: true, defaultOn: true, durationSec: 60 });
     expect(out.resourceTiming).not.toHaveProperty('urlKey');

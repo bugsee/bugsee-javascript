@@ -2,7 +2,7 @@ import { type CaptureStore, createStreamingCaptureStore } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
 import { JSONParse, MathAbs, resolveTimeOrigin } from '@bugsee/util';
 import { MAX_DATE_MS } from './frame-capture';
-import type { HostBridge } from './host-bridge';
+import type { EndableHostBridge } from './host-bridge';
 import { ownOptions } from './own-options';
 import { encode, entryMessage } from './protocol';
 
@@ -15,8 +15,8 @@ import { encode, entryMessage } from './protocol';
 // all primitives + the entry's already-serialized payload string, so serialization never throws the hot path.
 
 export interface HostBridgeCaptureStoreOptions {
-  /** The JS→native channel each entry is posted to. */
-  bridge: HostBridge;
+  /** The JS→native channel each entry is posted to (`postEntry`: a group of rows leaves as one message). */
+  bridge: Pick<EndableHostBridge, 'postEntry'>;
   /** `performance.now()` source for the per-entry monotonic stamp. Default the ambient `performance`. */
   now?: () => number;
   /** `performance.timeOrigin` for native time-base mapping. Default the ambient `performance`. */
@@ -55,7 +55,7 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
 export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions): CaptureStore {
   // A null-prototype copy: this object holds the host bridge, and reading a member it lacks (`timeOrigin`, `now`) would walk into `Object.prototype`, whose getter
-  // (planted by the page) would run with `this` = it, and with it `bridge.post` (stamped with the capture nonce) (#859).
+  // (planted by the page) would run with `this` = it, and with it `bridge.postEntry` (stamped with the capture nonce) (#859).
   const options = ownOptions(opts) as HostBridgeCaptureStoreOptions;
   const { bridge } = options;
   // The envelope's `o` is read ONCE, and native drops every row that has none: an engine without `performance.timeOrigin` (or with a zero or
@@ -70,7 +70,7 @@ export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions
       ? resolved
       : Date.now() - (options.now?.() ?? (typeof perf?.now === 'function' ? perf.now() : 0));
   return createStreamingCaptureStore({
-    post: (raw) => bridge.post(raw),
+    post: (raw) => bridge.postEntry(raw),
     // Provenance (`redacted`) is carried through by the core store per the injected redactedFor.
     encodeEntry: (e) => encode(entryMessage(e)),
     now: options.now,

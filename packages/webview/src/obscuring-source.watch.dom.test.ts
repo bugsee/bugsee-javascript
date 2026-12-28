@@ -103,6 +103,7 @@ describe('a secure field moved with no DOM record (#913)', () => {
       Map.prototype.has = () => false;
       top = 50;
       scrolls[0]?.(); // collects, and follows what it found
+      vi.advanceTimersByTime(100); // the scroll's hold ends
       expect(moveObserver()?.observed.has(el)).toBe(true);
     } finally {
       Map.prototype.has = has;
@@ -286,6 +287,239 @@ describe('a secure field moved with no DOM record (#913)', () => {
     vi.advanceTimersByTime(300);
     expect(reads).toBe(before);
     expect(posts).toEqual([10]);
+  });
+});
+
+describe("the document's own scroll (#953)", () => {
+  const connected = () => Fake.made.filter((o) => !(o instanceof FakeSize) && o.observed.size > 0);
+  const scroll = () => {
+    for (const fn of scrolls) fn();
+  };
+
+  it('holds the watch before it collects: nothing connected, and nothing armed by its collection', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    const made = Fake.made.length;
+    const atRead: number[] = [];
+    const el = document.querySelector('input') as Element;
+    el.getBoundingClientRect = () => {
+      atRead.push(connected().length);
+      return rectOf() as DOMRect;
+    };
+    top = 40;
+    scroll();
+    expect(atRead).toEqual([0]); // held by the time the fields are read
+    expect(posts.at(-1)).toBe(40);
+    vi.advanceTimersByTime(50);
+    expect(connected()).toHaveLength(0);
+    expect(Fake.made).toHaveLength(made);
+    source.stop();
+  });
+
+  it('collects once more 100 ms after the last scroll event, posts what moved, and watches again', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    top = 90; // a style rule, after the last event
+    vi.advanceTimersByTime(99);
+    expect(posts.at(-1)).toBe(40);
+    vi.advanceTimersByTime(1);
+    expect(posts.at(-1)).toBe(90);
+    expect(connected()).toHaveLength(2);
+    source.stop();
+  });
+
+  it('posts again at the end when a pull during the hold handed native another set', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    top = 90; // a style rule
+    expect(source.snapshot()[0]?.top).toBe(90); // native now masks there
+    top = 40; // and the rule is undone before the hold ends
+    vi.advanceTimersByTime(100);
+    expect(posts.at(-1)).toBe(40);
+    expect(posts.filter((p) => p === 40)).toHaveLength(2);
+    source.stop();
+  });
+
+  it('a pull of the set already posted costs no post at the end of the hold', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    source.snapshot();
+    vi.advanceTimersByTime(100);
+    expect(posts).toHaveLength(count);
+    source.stop();
+  });
+
+  it('a pull that cannot be compared still answers, and the hold posts again', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    Object.defineProperty(Object.prototype, 'toJSON', {
+      configurable: true,
+      value: () => {
+        throw new Error('page');
+      },
+    });
+    try {
+      expect(source.snapshot()[0]?.top).toBe(40);
+    } finally {
+      delete (Object.prototype as { toJSON?: unknown }).toJSON;
+    }
+    vi.advanceTimersByTime(100);
+    expect(posts).toHaveLength(count + 1);
+    source.stop();
+  });
+
+  it('posts nothing at the end when nothing moved since the last event', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    vi.advanceTimersByTime(500);
+    expect(posts).toHaveLength(count);
+    source.stop();
+  });
+
+  /** A DOM mutation: the source's own path that posts during a hold. */
+  const mutate = async (): Promise<void> => {
+    document.body.appendChild(document.createElement('div'));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  it('does not repeat at the end what was posted during the hold', async () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    top = 90;
+    await mutate();
+    expect(posts.at(-1)).toBe(90);
+    const count = posts.length;
+    vi.advanceTimersByTime(200);
+    expect(posts).toHaveLength(count);
+    source.stop();
+  });
+
+  it('a set posted at the end is the new baseline: going back to an earlier one is posted', async () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    top = 90;
+    await mutate(); // the change gate now holds 90
+    top = 120;
+    vi.advanceTimersByTime(100); // the end of the hold posts 120
+    expect(posts.at(-1)).toBe(120);
+    top = 90;
+    await mutate();
+    expect(posts.at(-1)).toBe(90);
+    source.stop();
+  });
+
+  const failing = () => {
+    const posts: number[] = [];
+    const state = { fail: false };
+    const onError = vi.fn();
+    const source = createObscuringSource({
+      document,
+      window: win,
+      onError,
+      onChange: (areas) => {
+        if (state.fail) {
+          state.fail = false;
+          throw new Error('sink');
+        }
+        posts.push(areas[0]?.top ?? -1);
+      },
+      intersectionObserver: Fake as never,
+      resizeObserver: FakeSize as never,
+    });
+    source.start();
+    Fake.made.find((o) => o instanceof FakeSize && o.observed.has(document.body))?.fire([]);
+    vi.advanceTimersByTime(300);
+    return { source, posts, state, onError };
+  };
+
+  it('a post that fails at the end of a hold masks the whole frame', () => {
+    field();
+    const { source, posts, state, onError } = failing();
+    top = 40;
+    scroll();
+    top = 90;
+    state.fail = true;
+    vi.advanceTimersByTime(100);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(posts.at(-1)).toBe(0); // the whole frame
+    source.stop();
+  });
+
+  it('a good post at the end lifts an earlier whole-frame one, so a later failure posts it again', async () => {
+    field();
+    const { source, posts, state } = failing();
+    top = 40;
+    scroll();
+    top = 60;
+    state.fail = true;
+    await mutate();
+    expect(posts.at(-1)).toBe(0);
+    top = 90;
+    vi.advanceTimersByTime(100);
+    expect(posts.at(-1)).toBe(90);
+    top = 110;
+    state.fail = true;
+    await mutate();
+    expect(posts.at(-1)).toBe(0);
+    source.stop();
+  });
+
+  it('holds for a scroller inside a shadow root, whose scroll the window never hears', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<div><input type="password"></div>';
+    const input = root.querySelector('input') as HTMLInputElement;
+    input.getBoundingClientRect = () => rectOf() as DOMRect;
+    const { source, posts, settle } = make();
+    settle();
+    expect(connected()).toHaveLength(2);
+    top = 40;
+    root.querySelector('div')?.dispatchEvent(new Event('scroll'));
+    expect(posts.at(-1)).toBe(40);
+    expect(connected()).toHaveLength(0);
+    source.stop();
+  });
+
+  it('keeps posting through a scroll that never ends, with no observer and no timer of its own piling up', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    const made = Fake.made.length;
+    for (let i = 1; i <= 200; i += 1) {
+      top = 10 + i;
+      scroll();
+      vi.advanceTimersByTime(20);
+    }
+    expect(posts.at(-1)).toBe(210);
+    expect(Fake.made).toHaveLength(made);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(2);
+    source.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
