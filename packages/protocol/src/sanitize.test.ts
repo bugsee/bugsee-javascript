@@ -1306,6 +1306,33 @@ describe('sanitizeBody — unparseable JSON, what follows a value', () => {
   });
 });
 
+describe('sanitizeBody — unparseable JSON, where a string ends', () => {
+  it.each([
+    ['an escaped quote', '{"password":"p4\\"ss",}'],
+    ['an escaped backslash before the closing quote', '{"password":"p4ss\\\\",}'],
+    ['a line break as it is', '{"password":"p4\nss",}'],
+    ['an empty one', '{"password":"",}'],
+    ['the other quote inside', `{"password":"p4'ss",}`],
+    ['an escaped quote in the next key', '{"password":"p4ss","a\\"b":1,}'],
+  ])('reads %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).not.toBe(REDACTED);
+  });
+
+  it.each([
+    ['no closing quote', '{"password":"p4ss'],
+    ['only the other quote', `{"password":"p4ss',}`],
+    ['the closing quote escaped', '{"password":"p4ss\\",}'],
+    ['a lone backslash at the end', '{"password":"p4ss\\'],
+    ['an escaped line feed', '{"password":"p4\\\nss",}'],
+    ['an escaped carriage return', '{"password":"p4\\\rss",}'],
+    ['an escaped line separator', '{"password":"p4\\\u2028ss",}'],
+    ['an escaped paragraph separator', '{"password":"p4\\\u2029ss",}'],
+    ['a next key that never ends', '{"password":"p4ss","a'],
+  ])('gives up on %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+});
+
 describe('sanitizeBody — unparseable JSON, linear scans', () => {
   it.each([
     ['quotes and colons', (n: number) => `{${'":'.repeat(n / 2)}`],
@@ -1314,6 +1341,8 @@ describe('sanitizeBody — unparseable JSON, linear scans', () => {
     ['blanks after a quote', (n: number) => `{"a"${' '.repeat(n)}`],
     ['a long unquoted value', (n: number) => `{,password:${'!'.repeat(n)}`],
     ['escaped quotes after a comma', (n: number) => `{"password":1,"${'\\"'.repeat(n / 2)}`],
+    ['escaped quotes in an unended value', (n: number) => `{"password":"${'\\"'.repeat(n / 2)}`],
+    ['escaped quotes, single', (n: number) => `{"password":'${"\\'".repeat(n / 2)}`],
   ])(
     'stays linear: %s',
     (_what, build) => {
