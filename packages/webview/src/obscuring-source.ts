@@ -3,9 +3,10 @@ import {
   latchSensitiveInput,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
+  listLength,
   SENSITIVE_INPUT_MATCHERS,
 } from '@bugsee/core';
-import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
+import { JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import {
   body,
   documentElement,
@@ -622,14 +623,18 @@ export function createObscuringSource(opts: {
       if (container?.contains === undefined || records === undefined || records.length === 0) {
         return false;
       }
-      for (const record of ArrayFrom(records)) {
+      for (let r = 0; r < records.length; r += 1) {
+        const record = records[r] as (typeof records)[number];
         if (!container.contains(record.target)) {
           return false;
         }
         if (record.type === 'attributes' && takesInput(record.target)) {
           return false;
         }
-        for (const node of ArrayFrom(record.addedNodes ?? [])) {
+        const came = record.addedNodes ?? [];
+        const count = listLength(came);
+        for (let a = 0; a < count; a += 1) {
+          const node = came[a];
           if (takesInput(node)) {
             return false;
           }
@@ -650,17 +655,22 @@ export function createObscuringSource(opts: {
           opts.onDomChange?.(records);
           // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
           // knows it was secret. The replacement match below needs it latched to see the swap (#773).
-          for (const record of ArrayFrom(records ?? [])) {
-            latchSensitiveTypeFlip(record);
+          // By index, here and below: a page may replace how a list iterates (#907).
+          const batch = records ?? [];
+          for (let r = 0; r < batch.length; r += 1) {
+            latchSensitiveTypeFlip(batch[r] as (typeof batch)[number]);
           }
           // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
-          latchSensitiveReplacements(ArrayFrom(records ?? []));
+          // (an observer hands a real array; the type here is looser only for stand-ins)
+          latchSensitiveReplacements(batch as Parameters<typeof latchSensitiveReplacements>[0]);
           // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
           const before = found;
-          for (const record of ArrayFrom(records ?? [])) {
-            for (const node of ArrayFrom(record.addedNodes ?? [])) {
-              shadow.discover(node);
+          for (let r = 0; r < batch.length; r += 1) {
+            const came = (batch[r] as (typeof batch)[number]).addedNodes ?? [];
+            const count = listLength(came);
+            for (let a = 0; a < count; a += 1) {
+              shadow.discover(came[a]);
             }
           }
           if (found !== before) {

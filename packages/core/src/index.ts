@@ -461,6 +461,7 @@ export {
 export {
   forgetRecentReplacements,
   latchSensitiveReplacements,
+  listLength,
   openShadowRootsIn,
   type ReplacementRecord,
 } from './sensitive-replacement';
