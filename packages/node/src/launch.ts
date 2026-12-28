@@ -474,8 +474,9 @@ export interface BugseeLaunchOptions {
   /**
    * Where the rolling capture buffer lives: `'disk'` (the default on node/bun — durable capture out of
    * the box, so a crash/OOM that beats bundle assembly still delivers the recording on the next launch) or
-   * `'memory'` (the legacy in-RAM path, no disk/recovery). On disk with no `dataDir`, data lives under
-   * `os.tmpdir()/bugsee`.
+   * `'memory'` (the legacy in-RAM path, no capture on disk and none recovered). On disk with no `dataDir`, data lives under
+   * `os.tmpdir()/bugsee`. With `'memory'` and a `dataDir`, report bundles are still staged there, and a later launch sends what a
+   * dead one left (unless `recover` is off).
    */
   capturedDataStore?: CapturedDataStore;
   /** Persist on-disk data (capture chunks + durable bundles) to this directory. Default `os.tmpdir()/bugsee`. */
@@ -1508,11 +1509,14 @@ function buildLaunch(
     // the durable queue staged a fresh copy here BEFORE the upload while the original stayed behind on a
     // retryable failure or on a process that ended mid-upload, so every offline relaunch added one more
     // copy and the collector got the incident once per copy.
+    // Staged bundles are sent by any launch that recovers (`recover`); raw capture, markers and dumps only by one that records its
+    // capture to disk itself (`recoverEnabled`): a memory-mode launch must still send what a dead instance staged (#1006).
     const scan =
-      recoverEnabled && instanceLayout !== undefined && effectiveDataDir !== undefined
+      (options.recover ?? true) && instanceLayout !== undefined && effectiveDataDir !== undefined
         ? (reconcileOwnQueue?: ReconcileOwnQueue): Promise<void> =>
             recoverInstances({
               dataDir: effectiveDataDir,
+              ...(recoverEnabled ? {} : { bundlesOnly: true }),
               ownInstanceId: instanceLayout.instanceId,
               uploadPipeline: baseUploadPipeline,
               // a recovered incident belongs to a PRIOR process: this launch's uptime would be wrong for it, so it is omitted

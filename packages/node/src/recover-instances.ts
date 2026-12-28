@@ -72,6 +72,11 @@ export interface RecoverInstancesOptions {
    * Absent → native recovery is skipped.
    */
   nativeCrashSource?: NativeCrashSource;
+  /**
+   * Only send what dead siblings had already staged: for a launch that keeps its capture in memory, or has its own capture store
+   * (#1006). Their raw capture, incidents still to rebuild and native dumps are left for a launch that recovers capture.
+   */
+  bundlesOnly?: boolean;
   /** Now (ms) for the heartbeat-staleness check and the recovered-blob TTL. Default Date.now. */
   now?: () => number;
   /** How long an alive-pid subtree may be heartbeat-stale before reclaim. Default DEFAULT_PATIENT_MS. */
@@ -164,6 +169,9 @@ async function drainBundles(
   }
 }
 
+const hasCrashpadMarker = (sub: string, onError?: (error: unknown) => void): boolean =>
+  createNodeCrashpadSessionMarkerStore(join(sub, 'incidents'), onError).read() !== undefined;
+
 /**
  * Everything after the bundle queues: the injected-queue reconciliation, native crashes, the marker leg,
  * and the remove-if-fully-drained check.
@@ -186,6 +194,13 @@ async function finishSubtree(
   // its markers are still here, and the two legs would otherwise report each of those incidents twice with
   // differing payloads. The callback takes only the blobs this sibling's markers cover.
   const ownQueueSkip = await options.reconcileOwnQueue?.(markers);
+
+  if (options.bundlesOnly === true) {
+    if (bundleStore.list().length === 0 && markers.list().length === 0 && !hasCrashpadMarker(sub)) {
+      remove(sub);
+    }
+    return;
+  }
 
   const backend = createFileChunkBackend(createFsChunkStorage(join(sub, 'capture')), {
     generation: NO_GENERATION,
@@ -299,6 +314,17 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       ) {
         continue;
       }
+      const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
+      // Nothing here for a bundles-only launch to send: no claim, so a launch that recovers capture is not held off. (An injected
+      // queue may hold this sibling's bundles: its markers are needed to reconcile them.)
+      if (
+        options.bundlesOnly === true &&
+        options.reconcileOwnQueue === undefined &&
+        createNodeBundleStore(join(sub, 'pending')).list().length === 0 &&
+        (markers.list().length > 0 || hasCrashpadMarker(sub, onError))
+      ) {
+        continue;
+      }
       // Claim it. Without this, two launches starting together both recover the same dead sibling
       // and both upload every bundle in it. A claim held by another LIVE launch means "leave it alone".
       if (
@@ -313,7 +339,6 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       ) {
         continue;
       }
-      const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
       claimed.push({ sub, markers });
       // Taken BEFORE delivery, which retires what it delivers.
       if (
