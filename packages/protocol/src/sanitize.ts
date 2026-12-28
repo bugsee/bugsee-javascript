@@ -227,7 +227,7 @@ function redactValue(
  * line in brackets or a quoted word is not one.
  */
 const CARRIES_JSON =
-  /^\s*(?:\{\s*(?:["'{}\\]|[A-Za-z_$][\w$-]*\s*:)|\[\s*(?:["'{[\]\\]|(?:-?\d+|true|false|null)\s*[,\]])|"\s*[{["\\])/;
+  /^\s*(?:\{\s*(?:["'}\\]|[A-Za-z_$][\w$-]*\s*:)|\[\s*(?:["'{[\]\\]|(?:-?\d[\d.eE+-]*|true|false|null)\s*,)|"\s*[{["\\])/;
 
 /**
  * Carried JSON opened and sanitized, or undefined where it does not parse or sits past {@link CARRIED_DEPTH}. It is written again only if
@@ -278,10 +278,7 @@ const oneBackslash = (text: string): string => text.replace(/\\+/g, '\\');
 
 /** Whether `text`, escaped any number of times, holds a sensitive key: the escapes are taken off before looking. */
 function namesSensitiveKey(text: string): boolean {
-  const bare = text
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
-      StringFromCharCode(NumberParseInt(hex, 16)),
-    )
+  const bare = unescapedUnicode(text)
     .replace(/\\[nrt]/g, '\n')
     .replace(/\\/g, '');
   return holdsLongSensitiveKey(bare) || someSensitiveKey(bare, () => true);
@@ -380,13 +377,15 @@ function holdsLongSensitiveKey(body: string): boolean {
   return false;
 }
 
+/** `text` with its `\uXXXX` escapes read. */
+const unescapedUnicode = (text: string): string =>
+  text.replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
+    StringFromCharCode(NumberParseInt(hex, 16)),
+  );
+
 /** A key as JSON reads it: `\u0074oken` is `token`. */
 function isSensitiveJsonKey(key: string): boolean {
-  return isSensitiveKey(
-    key.replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
-      StringFromCharCode(NumberParseInt(hex, 16)),
-    ),
-  );
+  return isSensitiveKey(unescapedUnicode(key));
 }
 
 /**
@@ -758,7 +757,8 @@ function redactMultipart(
     let redacted = REDACTED;
     if (name === undefined || !isSensitiveUrlKey(name)) {
       const content = value.slice(0, value.length - trailing.length);
-      redacted = redactString(content, options, 0); // a field that carries JSON
+      // only a part that carries JSON: any other is left to the passes over the whole body, which must see it as it came
+      redacted = CARRIES_JSON.test(content) ? redactString(content, options, 0) : content;
       if (redacted === content) {
         return part;
       }
@@ -856,7 +856,7 @@ function formDecoded(text: string): string {
 
 /**
  * A name or a value of a form that carries JSON, treated as {@link redactString} treats a string and encoded as it came; undefined where
- * it cannot be read.
+ * raw JSON cannot be read (it may have been cut at its separator).
  */
 function redactCarriedPiece(piece: string, options?: ShapeRedactionOptions): string | undefined {
   const decoded = formDecoded(piece);
@@ -864,8 +864,15 @@ function redactCarriedPiece(piece: string, options?: ShapeRedactionOptions): str
     return piece;
   }
   const out = openCarried(decoded, options, 0);
-  if (out === undefined || out === decoded) {
-    return out === undefined ? undefined : piece;
+  if (out === undefined) {
+    // encoded, so whole: nothing of it can have run into the next field
+    if (!CARRIES_JSON.test(piece)) {
+      return namesSensitiveKey(decoded) ? REDACTED : piece;
+    }
+    return undefined;
+  }
+  if (out === decoded) {
+    return piece;
   }
   return piece === decoded ? out : encodeURIComponent(out);
 }
@@ -890,7 +897,8 @@ function redactCarriedFields(body: string, options?: ShapeRedactionOptions): str
     } else {
       const equals = field.indexOf('=');
       const name = field.slice(0, equals + 1);
-      const key = redactCarriedPiece(name.slice(0, -1), options);
+      const bareName = name.slice(0, -1);
+      const key = redactCarriedPiece(bareName, options);
       const value = redactCarriedPiece(field.slice(equals + 1), options);
       if ((key === undefined || value === undefined) && !restAsked) {
         restAsked = true; // (once: what a later field would ask is part of this)
@@ -898,7 +906,7 @@ function redactCarriedFields(body: string, options?: ShapeRedactionOptions): str
           return `${out}${value === undefined ? name : ''}${REDACTED}`;
         }
       }
-      out += equals < 0 ? '' : `${key ?? name.slice(0, -1)}=`;
+      out += equals < 0 ? '' : `${key ?? bareName}=`;
       out += value ?? field.slice(equals + 1);
     }
     at += field.length;

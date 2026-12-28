@@ -1643,6 +1643,45 @@ describe('sanitizeBody — carried JSON, linear scans', () => {
 });
 
 describe('sanitizeBody — carried JSON, what a review found', () => {
+  it.each([
+    'AKIAIOSFODNN7EXAMPLE:password=wJalr',
+    'secret_AKIAIOSFODNN7EXAMPLE=wJalrXUtnFEMI',
+    'token_sk_live_abc123456789: wJalrXUtnFEMI',
+  ])('leaves a part that carries no JSON to the passes after it: %s', (content) => {
+    expect(
+      sanitizeBody(
+        `--B\r\nContent-Disposition: form-data; name="config"\r\n\r\n${content}\r\n--B--\r\n`,
+        'multipart/form-data; boundary=B',
+      ),
+    ).not.toContain('wJalr');
+  });
+
+  it.each([
+    '[1700000000.123,{"password":"p4ss"}]',
+    '[-0.5e+3,{"password":"p4ss"}]',
+  ])('opens a list that begins with any number: %s', (text) => {
+    expect(sanitizeBody(JSON.stringify({ b: text }), 'application/json')).not.toContain('p4ss');
+  });
+
+  it.each([
+    '[1] Dune, author: Herbert. A fine book.',
+    '[1234] login ok, auth: none, 12ms',
+    '{{greeting}} {{name}},\nShipping: {{address}}\n',
+  ])('does not take bracketed text for JSON: %s', (text) => {
+    const body = JSON.stringify({ m: text });
+    expect(sanitizeBody(body, 'application/json')).toBe(body);
+  });
+
+  it.each([
+    [`a=1&p=${encodeURIComponent("{'author': 'Bob'}")}&q=2&r=3`, `a=1&p=${REDACTED}&q=2&r=3`],
+    [
+      `p=${encodeURIComponent("{'a': None}")}&q=2&m=${encodeURIComponent('{"author":"Bob"}')}`,
+      `p=${encodeURIComponent("{'a': None}")}&q=2&m=${encodeURIComponent(`{"author":"${REDACTED}"}`)}`,
+    ],
+  ])('masks an encoded value it cannot read alone: %s', (body, out) => {
+    expect(sanitizeBody(body, 'application/x-www-form-urlencoded')).toBe(out);
+  });
+
   const R = REDACTED;
   const secret = JSON.stringify({ password: 'p4ss' });
   const json = (body: string): string => sanitizeBody(body, 'application/json');
