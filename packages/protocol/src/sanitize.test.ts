@@ -1591,7 +1591,7 @@ describe('sanitizeBody — JSON carried inside a body', () => {
       fc.integer(),
       fc.boolean(),
       fc.constant(null),
-      fc.stringMatching(/^[a-z {}\[\]":,.\\]{0,20}$/),
+      fc.stringMatching(/^[a-z {}[\]":,.\\]{0,20}$/),
     );
     const key = fc.constantFrom('a', 'b', 'items', 'body');
     const { doc } = fc.letrec((tie) => ({
@@ -1829,5 +1829,383 @@ describe('sanitizeBody — carried JSON, what a review found', () => {
   it('applies the shape pass to carried text it cannot read', () => {
     const body = JSON.stringify({ b: '{"k": "AKIAIOSFODNN7EXAMPLE",}' });
     expect(json(body)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+  });
+});
+
+// #969: a batch part is a whole HTTP message, or a multipart of its own (an OData change set). Each is read as a body of its own.
+describe('sanitizeBody — batch multipart', () => {
+  const R = '<redacted>';
+  const CR = '\r\n';
+  const part = (type: string, content: string): string =>
+    ['--B', `Content-Type: ${type}`, 'Content-ID: 1', '', content].join(CR);
+  const batch = (...parts: string[]): string => [...parts, '--B--', ''].join(CR);
+  const request = (type: string, body: string): string =>
+    ['POST /v1/items HTTP/1.1', `Content-Type: ${type}`, '', body].join(CR);
+  const mixed = (body: string): string => sanitizeBody(body, 'multipart/mixed; boundary=B');
+
+  it.each([
+    [
+      'a JSON request',
+      'application/json',
+      '{"password":"p4ss","a":1}',
+      `{"password":"${R}","a":1}`,
+    ],
+    [
+      'a pretty-printed one',
+      'application/json; type=entry',
+      JSON.stringify({ password: 'p4ss' }, null, 2),
+      `{"password":"${R}"}`,
+    ],
+    ['a nested value', 'application/json', '{"password":{"v":"p4ss"}}', `{"password":"${R}"}`],
+    [
+      'a form with carried JSON',
+      'application/x-www-form-urlencoded',
+      'f=%7B%22password%22%3A%22p4ss%22%7D',
+      `f=${encodeURIComponent(`{"password":"${R}"}`)}`,
+    ],
+  ])('redacts the body of %s', (_name, type, body, expected) => {
+    const whole = batch(part('application/http', request(type, body)));
+    expect(mixed(whole)).toBe(batch(part('application/http', request(type, expected))));
+  });
+
+  it('reads a response part, parameters and any case of the header', () => {
+    const response = ['HTTP/1.1 200 OK', 'content-type: application/json', '', '{"token":"p4ss"}'];
+    const whole = batch(part('Application/HTTP; msgtype=response', response.join(CR)));
+    expect(mixed(whole)).toBe(whole.replace('p4ss', R));
+  });
+
+  it('reads a message whose lines end in LF alone', () => {
+    const inner = 'POST /a HTTP/1.1\nContent-Type: application/json\n\n{"password":{"v":"p4ss"}}';
+    const whole = batch(part('application/http', inner));
+    expect(mixed(whole)).toBe(whole.replace('{"v":"p4ss"}', `"${R}"`));
+  });
+
+  it('reads the parts of a change set inside the batch', () => {
+    const set = (body: string): string =>
+      [
+        '--C',
+        'Content-Type: application/http',
+        '',
+        request('application/json', body),
+        '--C--',
+        '',
+      ].join(CR);
+    const whole = batch(part('multipart/mixed; boundary=C', set('{"password":{"v":"p4ss"}}')));
+    expect(mixed(whole)).toBe(
+      batch(part('multipart/mixed; boundary=C', set(`{"password":"${R}"}`))),
+    );
+  });
+
+  it('drops what sits deeper than a change set in a batch', () => {
+    let inner = request('application/json', '{"a":"p4ss"}');
+    let type = 'application/http';
+    // one more level than a change set has: a change set inside a change set
+    for (const boundary of ['D', 'C']) {
+      inner = [`--${boundary}`, `Content-Type: ${type}`, '', inner, `--${boundary}--`, ''].join(CR);
+      type = `multipart/mixed; boundary=${boundary}`;
+    }
+    const out = mixed(batch(part(type, inner)));
+    expect(out).not.toContain('p4ss');
+    expect(out).toContain(R);
+  });
+
+  it.each([
+    ['a request with no body', 'GET /a?x=1 HTTP/1.1' + CR + 'Accept: */*' + CR + CR],
+    ['a message with no blank line', 'GET /a HTTP/1.1'],
+    ['nothing to redact', request('application/json', '{"a":1}')],
+    ['text that names a key in passing', request('text/plain', 'the password is on the card')],
+  ])('leaves %s as it was', (_name, content) => {
+    const whole = batch(part('application/http', content));
+    expect(mixed(whole)).toBe(whole);
+  });
+
+  // #969 review: a message laid out another way is still read, or dropped where it names a sensitive key and cannot be.
+  const nested = '{"password":{"v":"p4ss"}}';
+  const post = `POST /a HTTP/1.1${CR}Content-Type: application/json${CR}${CR}${nested}`;
+  const masked = `{"password":"${R}"}`;
+  it.each([
+    [
+      'a blank line written LF CRLF',
+      `POST /a HTTP/1.1\nContent-Type: application/json\n${CR}${nested}`,
+    ],
+    ['a blank line with a space on it', `POST /a HTTP/1.1${CR} ${CR}${nested}`],
+    ['a blank line with a tab on it', `POST /a HTTP/1.1${CR}\t${CR}${nested}`],
+    ['blank lines before the request line', `${CR}${CR}${post}`],
+    ['a space before the colon', post.replace('Content-Type:', 'Content-Type :')],
+  ])('reads a message with %s, and keeps its layout', (_name, content) => {
+    const whole = batch(part('application/http', content));
+    expect(mixed(whole)).toBe(whole.replace(nested, masked));
+  });
+
+  it.each([
+    ['JSON with no request line', '{"password":"p4ss"}'],
+    ['a nested value with no request line', nested],
+    ['JSON straight after the request line', `POST /a HTTP/1.1${CR}${nested}`],
+  ])('leaves no secret in %s', (_name, content) => {
+    expect(mixed(batch(part('application/http', content)))).not.toContain('p4ss');
+  });
+
+  it('reads folded headers: the part type, the message type and a boundary', () => {
+    const set = ['--C', 'Content-Type: application/http', '', post, '--C--', ''].join('\n');
+    for (const whole of [
+      batch(part(`${CR} application/http`, post)),
+      batch(part('application/http', post.replace('Content-Type: ', `Content-Type:${CR}\t`))),
+      batch(part(`multipart/mixed;${CR} boundary=C`, set)),
+      batch(part('multipart/mixed; boundary = "C"', `${CR}${set}`)),
+    ]) {
+      const out = mixed(whole);
+      expect(out).not.toContain('p4ss');
+      expect(out).toContain(`{"password":"${R}"}`);
+    }
+  });
+
+  // `code=` is a credential only where the body is declared a form: the type has to be read whole, and no further
+  const form = 'application/x-www-form-urlencoded';
+  it.each([
+    ['folded with a space', `Content-Type:${CR} ${form}`],
+    ['folded with a tab', `Content-Type:${CR}\t${form}`],
+    ['with a parameter on the next line', `Content-Type: ${form};${CR} charset=utf-8`],
+    ['with a space before the colon', `Content-Type : ${form}`],
+    ['followed by another header', `Content-Type: ${form}${CR}X-Next: a`],
+  ])('reads a form type %s', (_name, header) => {
+    const content = `POST /a HTTP/1.1${CR}${header}${CR}${CR}code=p4ss`;
+    const whole = batch(part('application/http', content));
+    expect(mixed(whole)).toBe(whole.replace('p4ss', encodeURIComponent(R)));
+  });
+
+  it.each([
+    'x',
+    'HTTP/1.1 404 Not Found',
+    'a b c',
+  ])('keeps a first line that is no request line: %s', (line) => {
+    const whole = batch(part('application/http', `${line}${CR}${CR}ok`));
+    expect(mixed(whole)).toBe(whole);
+  });
+
+  it('drops a change set whose boundary is not found, if it names a sensitive key', () => {
+    const set = ['--C', 'Content-Type: application/http', '', post, '--C--', ''].join(CR);
+    expect(mixed(batch(part('multipart/mixed; boundary=Z', set)))).not.toContain('p4ss');
+    const plain = batch(part('multipart/mixed; boundary=Z', 'no parts here'));
+    expect(mixed(plain)).toBe(plain);
+  });
+
+  it('redacts the address of a request line', () => {
+    const whole = batch(
+      part('application/http', `GET /v1/x?access_token=p4ss&a=1 HTTP/1.1${CR}${CR}`),
+    );
+    expect(mixed(whole)).toBe(whole.replace('p4ss', encodeURIComponent(R)));
+  });
+
+  it('counts a request inside a request as a level', () => {
+    let body = request('application/json', '{"a":"p4ss"}');
+    for (const boundary of ['D', 'C']) {
+      const inner = [
+        `--${boundary}`,
+        'Content-Type: application/http',
+        '',
+        body,
+        `--${boundary}--`,
+        '',
+      ].join(CR);
+      body = request(`multipart/mixed; boundary=${boundary}`, inner);
+    }
+    expect(mixed(batch(part('application/http', body)))).not.toContain('p4ss');
+  });
+
+  it('leaves a part of another type to the passes over the whole body', () => {
+    const whole = batch(part('text/plain', `POST /a HTTP/1.1${CR}${CR}{"note":{"v":1}}`));
+    expect(mixed(whole)).toBe(whole);
+  });
+
+  it(
+    'takes linear time on many parts and on many header lines',
+    () => {
+      expectLinearIn(
+        (n) =>
+          batch(
+            ...Array.from({ length: n / 200 }, () =>
+              part('application/http', request('application/json', '{"password":"x"}')),
+            ),
+          ),
+        (body) => {
+          mixed(body);
+        },
+        32_000,
+      );
+      for (const filler of ['\n \t ', '\nContent-Type:\n ']) {
+        expectLinearIn(
+          (n) =>
+            batch(part('application/http', `POST /a HTTP/1.1${filler.repeat(n / filler.length)}x`)),
+          (body) => {
+            mixed(body);
+          },
+          32_000,
+        );
+      }
+      expectLinearIn(
+        (n) => batch(part('application/http', `POST /a HTTP/1.1${CR}${'x-a: 1\n'.repeat(n / 7)}`)),
+        (body) => {
+          mixed(body);
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
+// The message reading runs after every other pass, so it can only mask more: what each of these masked before it stays masked.
+describe('sanitizeBody — batch multipart takes nothing away', () => {
+  const CR = '\r\n';
+  const S = 'p4ss';
+  const nested = `{"password":{"v":"${S}"}}`;
+  const mx = 'multipart/mixed; boundary=B';
+  const fd = 'multipart/form-data; boundary=B';
+  const FIELD = 'Content-Disposition: form-data; name="password"';
+  const part = (type: string, content: string): string =>
+    `--B${CR}Content-Type: ${type}${CR}${CR}${content}${CR}--B--${CR}`;
+
+  it.each([
+    ['a part with an empty line between its JSON members', `{"a":1,\n\n"password":"${S}"}`],
+    ['a part with an empty line after the brace', `{\n\n"password":"${S}"}`],
+    ['an encoded JSON string', JSON.stringify(nested)],
+    ['an encoded JSON string before an empty line', JSON.stringify(nested) + CR + CR],
+    ['JSON before an empty line', nested + CR + CR],
+    ['JSON followed by other text', `{"password":"x"}code=${S}&a=1`],
+  ])('keeps masking %s', (_name, content) => {
+    for (const type of ['application/http', 'multipart/mixed']) {
+      expect(sanitizeBody(part(type, content), mx)).not.toContain(S);
+    }
+  });
+
+  it.each([
+    [
+      'a line of spaces before the field headers',
+      `--B${CR} ${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      fd,
+    ],
+    [
+      'an empty folded line inside the header',
+      `--B${CR}Content-Disposition: form-data;${CR} ${CR} name="password"${CR}${CR}${S}${CR}--B--`,
+      fd,
+    ],
+    [
+      'an unused boundary with a space before "="',
+      `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      'multipart/form-data; boundary = Z',
+    ],
+    [
+      'an unused boundary with a space after "="',
+      `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      'multipart/form-data; boundary= Z',
+    ],
+  ])('keeps masking a form field behind %s', (_name, body, type) => {
+    expect(sanitizeBody(body, type)).not.toContain(S);
+  });
+});
+
+describe('sanitizeBody — batch messages as clients write them', () => {
+  const CR = '\r\n';
+  const R = '<redacted>';
+  const mx = 'multipart/mixed; boundary=B';
+  const open = `--B${CR}Content-Type: application/http${CR}${CR}`;
+  const close = `${CR}--B--`;
+  const part = (message: string): string => open + message + close;
+
+  it.each([
+    ['one empty line after the head', `GET /a?sig=p4ss HTTP/1.1${CR}${CR}`],
+    ['headers and one empty line', `GET /a?sig=p4ss HTTP/1.1${CR}Accept: */*${CR}${CR}`],
+    ['no empty line', 'GET /a?sig=p4ss HTTP/1.1'],
+    ['no version on the request line', `GET /a?key=p4ss${CR}${CR}`],
+    [
+      'two secrets in the address',
+      `GET /a?access_token=p4ss&refresh_token=p4ss HTTP/1.1${CR}Accept: a${CR}${CR}`,
+    ],
+  ])('sanitizes the address of a request with %s', (_name, message) => {
+    const out = sanitizeBody(part(message), mx) as string;
+    expect(out).not.toContain('p4ss');
+    expect(out.startsWith(open + 'GET /a?')).toBe(true);
+    expect(out.endsWith(close)).toBe(true);
+  });
+
+  it('keeps the bytes of a JSON body that has nothing secret', () => {
+    const body = `{${CR}  "id": 9007199254740993, "n": 1.0${CR}}${CR}`;
+    const whole = part(`HTTP/1.1 200 OK${CR}Content-Type: application/json${CR}${CR}${body}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole);
+  });
+
+  it('keeps a message whose header holds a brace beside a credential header', () => {
+    const message = (token: string): string =>
+      [
+        'HTTP/1.1 200 OK',
+        'Report-To: {"group":"a"}',
+        `WWW-Authenticate: ${token}`,
+        'Content-Type: application/json',
+        '',
+        '{"name":"ord"}',
+      ].join(CR);
+    const out = sanitizeBody(part(message('Basic')), mx) as string;
+    expect(out).toContain('Report-To: {"group":"a"}');
+    expect(out).toContain('{"name":"ord"}');
+  });
+
+  it('keeps a head with a brace that names nothing', () => {
+    const whole = part(`GET /a HTTP/1.1${CR}{"a":1}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole);
+  });
+
+  it('finds the parts by the first line when no boundary is declared', () => {
+    const whole = part(`GET /a?sig=p4ss HTTP/1.1${CR}${CR}`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(
+      whole.replace('p4ss', encodeURIComponent(R)),
+    );
+  });
+
+  it('keeps bare line feeds around a part', () => {
+    const whole =
+      '--B\nContent-Type: application/http\n\nPOST /a HTTP/1.1\n\n{"password":"p4ss"}\n--B--\n';
+    expect(sanitizeBody(whole, mx)).toBe(whole.replace('p4ss', R));
+  });
+
+  it('ends each sniffed part at the delimiter, not at its line break', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"password":"p4ss"}`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(whole.replace('p4ss', R));
+  });
+
+  it('leaves a part that is JSON to the multipart reading, whatever its type says', () => {
+    const whole = part('{\n"password":"p4ss","a":1}');
+    expect(sanitizeBody(whole, mx)).toBe(part(`{"password":"${R}","a":1}`));
+  });
+
+  it('sanitizes the address of any method', () => {
+    const whole = part(`DELETE /a?access_token=p4ss HTTP/1.1${CR}${CR}`);
+    expect(sanitizeBody(whole, mx)).not.toContain('p4ss');
+  });
+
+  it('does not take the closing delimiter into the last sniffed body', () => {
+    const type = 'Content-Type: application/x-www-form-urlencoded';
+    const whole = part(`POST /a HTTP/1.1${CR}${type}${CR}${CR}f=%7B%22password%22%3A%22p4ss%22%7D`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(
+      whole.replace('p4ss', encodeURIComponent(R)),
+    );
+  });
+
+  it('masks a list of values straight under the head, with no empty line', () => {
+    const whole = part(
+      `POST /a HTTP/1.1${CR}Content-Type: application/json${CR}[{"password":"p4ss"}]`,
+    );
+    expect(sanitizeBody(whole, mx)).not.toContain('p4ss');
+  });
+
+  it('splits on delimiter lines only, not on the boundary inside a body', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"a":"--B","password":"p4ss"}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole.replace('p4ss', R));
+  });
+
+  it('reads a part whose delimiter opens the body after no preamble, and one after a preamble', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"password":"p4ss"}`);
+    for (const body of [whole, `preamble${CR}${whole}`]) {
+      expect(sanitizeBody(body, mx)).toBe(body.replace('p4ss', R));
+    }
   });
 });

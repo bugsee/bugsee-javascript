@@ -4,17 +4,76 @@ import { JSONStringify, withoutPageToJSON } from './intrinsics';
 // Stand-ins for what Prototype.js and MooTools do to built-ins (no third-party code here).
 type Holder = Record<string, unknown>;
 const realFrom = Array.from;
+const realApply = Reflect.apply;
+type Fn = (...args: unknown[]) => unknown;
 const restores: (() => void)[] = [];
+/** The stand-ins in place, and what each took the place of. */
+const replaced: [object, string, unknown][] = [];
+const builtIns = new WeakMap<Fn, Fn>();
 const replace = (host: object, member: string, value: unknown): void => {
   const before = Object.getOwnPropertyDescriptor(host, member);
   Object.defineProperty(host, member, { configurable: true, writable: true, value });
+  replaced.push([host, member, value]);
+  if (typeof value === 'function' && typeof before?.value === 'function') {
+    builtIns.set(value as Fn, before.value as Fn);
+  }
   restores.push(() => {
     if (before === undefined) delete (host as Holder)[member];
     else Object.defineProperty(host, member, before);
   });
 };
+
+/** V8's stack API (this package has no Node types: it is portable). */
+const V8Error = Error as unknown as {
+  prepareStackTrace?: unknown;
+  captureStackTrace: (target: object, below: Fn) => void;
+};
+type CallSite = { getScriptNameOrSourceURL: () => string | null };
+/** Whether the function that called `below` is of the test runner or of Node, not of this package. */
+const calledByRunner = (below: Fn): boolean => {
+  const prepare = V8Error.prepareStackTrace;
+  V8Error.prepareStackTrace = (_error: unknown, sites: CallSite[]) =>
+    sites[0]?.getScriptNameOrSourceURL();
+  const at: { stack?: unknown } = {};
+  V8Error.captureStackTrace(at, below);
+  const file = String(at.stack);
+  V8Error.prepareStackTrace = prepare;
+  return file.indexOf('/node_modules/') !== -1 || file.indexOf('node:') === 0;
+};
+const guards = new WeakMap<Fn, Fn>();
+/**
+ * What a stand-in is once a module is loaded against it: the stand-in for this package's code, the built-in for the runner.
+ * The runner runs while the test does: Vitest's `sendTasksUpdate` calls `Array.from` from a timer while an import is awaited,
+ * and between the end of a test and its `afterEach`, where a stand-in that throws failed the test just passed (CI).
+ */
+const guardOf = (standIn: unknown): Fn => {
+  let guard = guards.get(standIn as Fn);
+  if (guard === undefined) {
+    const builtIn = builtIns.get(standIn as Fn) as Fn;
+    guard = function guarded(this: unknown, ...args: unknown[]): unknown {
+      return realApply(calledByRunner(guarded) ? builtIn : (standIn as Fn), this, args);
+    };
+    guards.set(standIn as Fn, guard);
+  }
+  return guard;
+};
+/** A fresh `./intrinsics`, evaluated against the stand-ins in place, which stay guarded until `afterEach` takes them away. */
+const load = async () => {
+  for (const [host, member, value] of replaced) {
+    // not one a test put where nothing was, nor one that is no function
+    if (!builtIns.has(value as Fn) || (host as Holder)[member] !== value) continue;
+    Object.defineProperty(host, member, {
+      configurable: true,
+      writable: true,
+      value: guardOf(value),
+    });
+  }
+  vi.resetModules();
+  return import('./intrinsics');
+};
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
+  replaced.length = 0;
   vi.resetModules();
 });
 
@@ -36,11 +95,43 @@ const loadWithOld = async () => {
   replace(Array, 'from', oldFrom);
   replace(Object, 'keys', oldKeys);
   replace(Object, 'values', oldValues);
-  vi.resetModules();
-  return import('./intrinsics');
+  return load();
 };
 
 describe('intrinsics when an old library replaced the built-in before load', () => {
+  it('the stand-ins answer this package and not the runner', async () => {
+    const thrown = (): never => {
+      throw new TypeError('no');
+    };
+    replace(Array, 'from', thrown);
+    Object.defineProperty(Array, 'from', {
+      configurable: true,
+      writable: true,
+      value: guardOf(thrown),
+    });
+    // the same call, from a file of a dependency
+    const runner = new Function(
+      'list',
+      'return Array.from(list);\n//# sourceURL=/work/node_modules/runner/index.js',
+    ) as (list: Set<number>) => number[];
+    expect(runner(new Set([1]))).toEqual([1]);
+    expect(() => Array.from(new Set([1]))).toThrow('no');
+  });
+
+  it('the module under test finds the stand-ins, and the runner does not, until the test is over', async () => {
+    replace(Array, 'from', oldFrom);
+    const { ArrayFrom } = await load();
+    expect(ArrayFrom).not.toBe(guardOf(oldFrom));
+    expect(ArrayFrom(new Set([1]))).toEqual([1]);
+    expect(Array.from).toBe(guardOf(oldFrom));
+    const runner = new Function(
+      'list',
+      'return Array.from(list);\n//# sourceURL=/work/node_modules/runner/index.js',
+    ) as (list: Set<number>) => number[];
+    expect(runner(new Set([1]))).toEqual([1]);
+    expect(Array.from(new Set([1]) as unknown as ArrayLike<number>)).toEqual([]);
+  });
+
   it('Array.from: iterables, mappers, array-likes and no source', async () => {
     const { ArrayFrom } = await loadWithOld();
     expect(ArrayFrom(new Set([1, 2]))).toEqual([1, 2]);
@@ -78,8 +169,7 @@ describe('intrinsics when an old library replaced the built-in before load', () 
   });
 
   it('are the built-ins themselves on an ordinary page', async () => {
-    vi.resetModules();
-    const fresh = await import('./intrinsics');
+    const fresh = await load();
     expect(fresh.ArrayFrom).toBe(Array.from);
     expect(fresh.ObjectKeys).toBe(Object.keys);
     expect(fresh.ObjectValues).toBe(Object.values);
@@ -97,11 +187,10 @@ describe('intrinsics when an old library replaced the built-in before load', () 
     replace(Array, 'from', wrappedFrom);
     replace(Object, 'keys', wrappedKeys);
     replace(Object, 'values', wrappedValues);
-    vi.resetModules();
-    const fresh = await import('./intrinsics');
-    expect(fresh.ArrayFrom).toBe(wrappedFrom);
-    expect(fresh.ObjectKeys).toBe(wrappedKeys);
-    expect(fresh.ObjectValues).toBe(wrappedValues);
+    const fresh = await load();
+    expect(fresh.ArrayFrom).toBe(guardOf(wrappedFrom));
+    expect(fresh.ObjectKeys).toBe(guardOf(wrappedKeys));
+    expect(fresh.ObjectValues).toBe(guardOf(wrappedValues));
   });
 
   it.each([
@@ -127,8 +216,7 @@ describe('intrinsics when an old library replaced the built-in before load', () 
     ],
   ])('Array.from that %s is not taken', async (_name, broken) => {
     replace(Array, 'from', broken);
-    vi.resetModules();
-    const { ArrayFrom } = await import('./intrinsics');
+    const { ArrayFrom } = await load();
     expect(ArrayFrom(new Set([1, 2]))).toEqual([1, 2]);
   });
 });
@@ -148,10 +236,7 @@ describe('the definitions of our own, against what a page does after load', () =
     replace(Object, 'keys', oldKeys);
     replace(Object, 'values', oldValues);
     replace(Function.prototype, 'bind', oldBind);
-    vi.resetModules();
-    const { ArrayFrom, ObjectKeys, ObjectValues, FunctionPrototypeBind } = await import(
-      './intrinsics'
-    );
+    const { ArrayFrom, ObjectKeys, ObjectValues, FunctionPrototypeBind } = await load();
     const set = new Set(['row']);
     const object = { a: 'row' };
     let got: unknown;
@@ -181,8 +266,7 @@ describe('the definitions of our own, against what a page does after load', () =
   it('asks the descriptor what is enumerable, not `propertyIsEnumerable` (Chromium says no for a NodeList)', async () => {
     replace(Object, 'keys', oldKeys);
     replace(Object.prototype, 'propertyIsEnumerable', () => false);
-    vi.resetModules();
-    const { ObjectKeys } = await import('./intrinsics');
+    const { ObjectKeys } = await load();
     expect(ObjectKeys({ a: 1 })).toEqual(['a']);
   });
 });
@@ -199,9 +283,8 @@ function shortcutBind(
 describe('intrinsics when an old library replaced a prototype method before load', () => {
   it('a `bind` that takes `call` only when there is nothing to pass is not taken', async () => {
     replace(Function.prototype, 'bind', shortcutBind);
-    vi.resetModules();
-    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
-    expect(bind).not.toBe(shortcutBind);
+    const { FunctionPrototypeBind: bind } = await load();
+    expect(bind).not.toBe(guardOf(shortcutBind));
   });
 
   it('a `bind` that goes through the method`s `call` is not taken either', async () => {
@@ -209,15 +292,13 @@ describe('intrinsics when an old library replaced a prototype method before load
       return (...args: unknown[]) => this.call(receiver, ...args);
     };
     replace(Function.prototype, 'bind', callBind);
-    vi.resetModules();
-    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
-    expect(bind).not.toBe(callBind);
+    const { FunctionPrototypeBind: bind } = await load();
+    expect(bind).not.toBe(guardOf(callBind));
   });
 
   it('the `startsWith` of our own asks no string method the page can replace after load', async () => {
     replace(String.prototype, 'startsWith', oldStartsWith);
-    vi.resetModules();
-    const { StringPrototypeStartsWith: startsWith } = await import('./intrinsics');
+    const { StringPrototypeStartsWith: startsWith } = await load();
     const seen: unknown[] = [];
     const record = function (this: unknown): number {
       seen.push(String(this));
@@ -238,8 +319,7 @@ describe('intrinsics when an old library replaced a prototype method before load
 
   it('startsWith takes the position', async () => {
     replace(String.prototype, 'startsWith', oldStartsWith);
-    vi.resetModules();
-    const { StringPrototypeStartsWith: startsWith } = await import('./intrinsics');
+    const { StringPrototypeStartsWith: startsWith } = await load();
     const at = (text: string, needle: string, position?: number): unknown =>
       startsWith.call(text, needle, position);
     expect(at('abc', 'bc', 1)).toBe(true);
@@ -254,8 +334,7 @@ describe('intrinsics when an old library replaced a prototype method before load
 
   it('bind never asks the method for its `apply`', async () => {
     replace(Function.prototype, 'bind', oldBind);
-    vi.resetModules();
-    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
+    const { FunctionPrototypeBind: bind } = await load();
     const seen: unknown[] = [];
     function send(this: { id: number }, ...args: unknown[]): number {
       seen.push([this.id, ...args]);
@@ -281,10 +360,9 @@ describe('intrinsics when an old library replaced a prototype method before load
     };
     replace(Function.prototype, 'bind', wrappedBind);
     replace(String.prototype, 'startsWith', wrappedStartsWith);
-    vi.resetModules();
-    const fresh = await import('./intrinsics');
-    expect(fresh.FunctionPrototypeBind).toBe(wrappedBind);
-    expect(fresh.StringPrototypeStartsWith).toBe(wrappedStartsWith);
+    const fresh = await load();
+    expect(fresh.FunctionPrototypeBind).toBe(guardOf(wrappedBind));
+    expect(fresh.StringPrototypeStartsWith).toBe(guardOf(wrappedStartsWith));
   });
 });
 
@@ -539,8 +617,7 @@ describe('JSONStringify on a page where a library put a toJSON on a prototype (#
 
   it('redefines nothing on a page without such a library', async () => {
     const define = vi.spyOn(Object, 'defineProperty');
-    vi.resetModules();
-    const fresh = await import('./intrinsics');
+    const fresh = await load();
     define.mockClear();
     fresh.JSONStringify(value());
     fresh.withoutPageToJSON(() => 1);
@@ -768,8 +845,7 @@ describe('the lists of our own, as the built-ins make them', () => {
 
   it('a bound method with nothing in front gets the arguments of the call', async () => {
     replace(Function.prototype, 'bind', oldBind);
-    vi.resetModules();
-    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
+    const { FunctionPrototypeBind: bind } = await load();
     function send(this: { id: number }, ...args: unknown[]): unknown[] {
       return [this.id, ...args];
     }
