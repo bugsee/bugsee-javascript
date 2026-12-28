@@ -315,6 +315,7 @@ export function createObscuringSource(opts: {
    */
   const fail = (error: unknown): void => {
     onError?.(error);
+    sent = undefined; // native may hold the whole frame, or a stale set: the end of a scroll hold posts again (#953)
     if (started && !netted) {
       netted = true;
       lastSig = undefined; // the next good set is posted, whatever it is: that lifts this one

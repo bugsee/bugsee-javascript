@@ -470,6 +470,19 @@ describe("the document's own scroll (#953)", () => {
     source.stop();
   });
 
+  it('lifts the whole frame at the end where the last scroll post failed, though nothing moved since', () => {
+    field();
+    const { source, posts, state } = failing();
+    top = 40;
+    scroll();
+    state.fail = true;
+    scroll(); // the sink throws: the whole frame stands
+    expect(posts.at(-1)).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(posts.at(-1)).toBe(40);
+    source.stop();
+  });
+
   it('a good post at the end lifts an earlier whole-frame one, so a later failure posts it again', async () => {
     field();
     const { source, posts, state } = failing();
