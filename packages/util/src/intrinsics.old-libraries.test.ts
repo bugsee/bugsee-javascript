@@ -553,3 +553,47 @@ describe('JSONStringify on a page where a library put a toJSON on a prototype (#
     expect(JSONStringify(undefined)).toBeUndefined();
   });
 });
+
+describe('JSONStringify where a built-in toJSON is a getter that throws', () => {
+  const native = JSON.stringify;
+  /** `run` with `Date.prototype.toJSON` read through a getter that throws, put back before anything is asserted. */
+  function withThrowingGetter<T>(run: () => T): T {
+    const held = Object.getOwnPropertyDescriptor(Date.prototype, 'toJSON') as PropertyDescriptor;
+    Object.defineProperty(Date.prototype, 'toJSON', {
+      configurable: true,
+      get: () => {
+        throw new Error('no toJSON here');
+      },
+    });
+    try {
+      return run();
+    } finally {
+      Object.defineProperty(Date.prototype, 'toJSON', held);
+    }
+  }
+  const outcome = (serialize: () => string): string => {
+    try {
+      return serialize();
+    } catch (error) {
+      return `threw ${(error as Error).message}`;
+    }
+  };
+
+  it('gives the native result for a value that never reads it', () => {
+    const [ours, theirs] = withThrowingGetter(() => [
+      outcome(() => JSONStringify({ ok: 1 })),
+      outcome(() => native({ ok: 1 })),
+    ]);
+    expect(theirs).toBe('{"ok":1}');
+    expect(ours).toBe(theirs);
+  });
+
+  it('throws what native throws where the getter is on the value', () => {
+    const [ours, theirs] = withThrowingGetter(() => [
+      outcome(() => JSONStringify({ at: new Date(0) })),
+      outcome(() => native({ at: new Date(0) })),
+    ]);
+    expect(theirs).toBe('threw no toJSON here');
+    expect(ours).toBe(theirs);
+  });
+});
