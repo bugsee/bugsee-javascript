@@ -1243,6 +1243,7 @@ function launchCore(
       defaultOn: RESOURCE_TIMING_DEFAULT,
       durationSec: resolved.options.get(BugseeOption.Duration, 60),
       urlKey: true,
+      group: bridge.group, // the rows of one observer callback cross as one `batch` (#915)
       report: (error) => reportGuarded(options.onError, error),
     }),
   });

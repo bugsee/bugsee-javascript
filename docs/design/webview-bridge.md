@@ -141,6 +141,8 @@ the wrong `k`.
   first. Not derived from `hello.tok`, and distinct from `n` — `n` travels the wire, so sharing them would
   let a script tapping the outgoing stream send commands.
 - **`entry`** — one streamed `CaptureDataEntry`, routed by `t` (§6.4).
+- **Envelope order.** Native may route by text, so the members before the payload are fixed: `n`, `b`, `k`, `t` in an `entry`; `n`, `b`,
+  `k` in a `batch`, followed by `"t":"network"` when every element is a network row. The first `"k":"` of a message is the envelope's.
 - **`batch`** — `{k:"batch","e":[<entry>,…]}` coalescing many entries into one crossing (logs/network can be
   high-volume; one bridge hop beats N). **`batch` carries `entry` messages ONLY** — never `report`s (reports are
   rare + gated, so they cross individually).
@@ -318,9 +320,8 @@ same-origin srcdoc frame):
 3. **Control channel** — `__bugsee_bridge.control` handling config/pause/resume/flush/snapshot(sync rects)/
    setSession/stop. **(Commands DONE: `pause`/`resume` drop+resume the capture stream — incidents still report;
    `flush` awaits the client's pending work; `stop` ejects everything; `snapshot` re-pushes the secure-area rects
-   (slice 4). DEFERRED: `batch`/batching → a perf follow-up — entries currently post immediately, which keeps the
-   timeline live and avoids a flush-latency window. `flush` will additionally drain the capture batch once
-   batching lands.)**
+   (slice 4). `batch` carries the Resource Timing rows of one observer callback (#915), sent as the callback
+   returns; every other entry posts immediately, so nothing waits on a timer and `flush` has no batch to drain.)**
 4. **Obscuring / secure-area source (D10) — DONE.** Ported the legacy secure-input (`input[type=password]` /
    `autocomplete*="cc-"` → `text`) + `.bugsee-hide` (`hidden`) rect tracking as a **read-only** source
    (`obscuring-source.ts` — MutationObserver + window scroll/resize/orientation + document focus/blur; the legacy

@@ -1,13 +1,13 @@
 import type { StoredEntry } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHostBridge, type HostBridge } from './host-bridge';
+import { createHostBridge } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
 import { createPendingRing, RING_MAX_AGE_MS } from './pending-ring';
 import type { EntryMessage } from './protocol';
 
 function recordingBridge() {
   const posted: string[] = [];
-  const bridge: HostBridge = { available: true, post: (r) => posted.push(r) };
+  const bridge = { postEntry: (r: string) => posted.push(r) };
   return { bridge, msgs: () => posted.map((r) => JSON.parse(r) as EntryMessage) };
 }
 
