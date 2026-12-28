@@ -12,6 +12,8 @@
 // This is the layer the in-process vitest unit tests (which run under node with injected fakes) cannot
 // reach: it proves the assembled SDK actually runs and produces the right wire output on each runtime.
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from '@bugsee/util';
@@ -517,33 +519,46 @@ describe.each(
     let dataDir: string;
     const exits: Array<{ phase: string; exitCode: number | null; stderr: string }> = [];
     let uploadsWhileOffline: number;
-    let pendingWhileOffline: number[]; // staged blobs across every subtree after each offline launch
+    let pendingWhileOffline: string[][]; // staged blobs across every subtree, as `subtree/file`, after each offline launch
+    // Takes a request and never answers: an upload is still in flight when an offline launch exits.
+    let silent: Server;
+    let attempts: number[]; // requests each offline launch made of the endpoint that never answers
 
-    const pendingBlobs = (): number =>
+    const pendingBlobs = (): string[] =>
       readdirSync(dataDir)
         .filter((n) => /^\d+-\d+-/.test(n))
-        .reduce((sum, sub) => {
+        .flatMap((sub) => {
           try {
-            return sum + readdirSync(join(dataDir, sub, 'pending')).length;
+            return readdirSync(join(dataDir, sub, 'pending')).map((file) => `${sub}/${file}`);
           } catch {
-            return sum; // a subtree without a pending/ dir holds no blob
+            return []; // a subtree without a pending/ dir holds no blob
           }
-        }, 0);
+        });
 
     beforeAll(async () => {
       collector = await startMockCollector();
       dataDir = mkdtempSync(join(tmpdir(), 'bugsee-mio-'));
+      let requests = 0;
+      silent = createServer(() => {
+        requests += 1;
+      });
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+      const silentUrl = `http://127.0.0.1:${(silent.address() as AddressInfo).port}`;
       const run = async (phase: string): Promise<void> => {
         const r = await runScenarioProcess(target, collector.url, 'multi-instance', {
           BUGSEE_E2E_DATADIR: dataDir,
           BUGSEE_E2E_PHASE: phase,
+          BUGSEE_E2E_OFFLINE_ENDPOINT: silentUrl,
         });
         exits.push({ phase, exitCode: r.exitCode, stderr: r.stderr });
       };
       await run('seed');
       pendingWhileOffline = [pendingBlobs()];
+      attempts = [];
       for (let i = 0; i < OFFLINE_LAUNCHES; i += 1) {
+        const before = requests;
         await run('offline');
+        attempts.push(requests - before);
         pendingWhileOffline.push(pendingBlobs());
       }
       uploadsWhileOffline = collector.uploads.length;
@@ -551,6 +566,8 @@ describe.each(
     }, 300_000); // the seed alone waits out its upload retries (~75 s), then 4 more processes
 
     afterAll(async () => {
+      silent.closeAllConnections(); // the unanswered requests' sockets would hold the server open
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
       await collector.close();
       rmSync(dataDir, { recursive: true, force: true });
     });
@@ -564,8 +581,19 @@ describe.each(
       expect(uploadsWhileOffline).toBe(0);
     });
 
-    it('keeps exactly ONE staged copy of the incident across every offline relaunch', () => {
-      expect(pendingWhileOffline).toEqual(Array.from({ length: OFFLINE_LAUNCHES + 1 }, () => 1));
+    it('every offline relaunch tried to deliver the incident', () => {
+      // Without this the counts below would hold just as well if the sibling scan never ran.
+      expect(attempts.map((n) => n > 0)).toEqual(
+        Array.from({ length: OFFLINE_LAUNCHES }, () => true),
+      );
+    });
+
+    it('keeps exactly ONE staged copy of the incident, the dead seed\u2019s own, across every offline relaunch', () => {
+      const [seeded] = pendingWhileOffline;
+      expect(seeded).toHaveLength(1);
+      expect(pendingWhileOffline).toEqual(
+        Array.from({ length: OFFLINE_LAUNCHES + 1 }, () => seeded),
+      );
     });
 
     it('delivers the incident exactly ONCE when the endpoint comes back', () => {
@@ -573,7 +601,7 @@ describe.each(
         (b) => b.request.summary === 'e2e multi-instance incident',
       );
       expect(incidents).toHaveLength(1);
-      expect(pendingBlobs()).toBe(0); // delivered ⇒ nothing left to replay on a later launch
+      expect(pendingBlobs()).toEqual([]); // delivered ⇒ nothing left to replay on a later launch
     });
   });
 
