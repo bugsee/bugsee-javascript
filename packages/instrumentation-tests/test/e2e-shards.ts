@@ -13,7 +13,7 @@ export const GROUPS = { serial: 10, parallel: 6 };
 
 /** Measured seconds per file, from the job logs; it only balances the shards. A file without an entry counts as DEFAULT_S. */
 export const TIMES: Readonly<Record<string, number>> = times;
-const DEFAULT_S = 60;
+export const DEFAULT_S = 60;
 
 const engines = (base: string, why: string): Record<string, string> =>
   Object.fromEntries(
