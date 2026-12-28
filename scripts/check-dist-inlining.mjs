@@ -8,8 +8,9 @@
 // externalizes); this gate checks the RESULT, on what is actually built: every `packages/*/dist/**/*.map` is read and any `sources`
 // entry that resolves into `packages/<other>/` (outside a node_modules) is reported.
 //
-// The webview's self-contained injectable IIFE bundles every @bugsee/* package on purpose and writes no source map, so it is not seen
-// here; the core registries are keyed on `globalThis` (`shared-registry.ts`) so even that copy shares them.
+// The webview's self-contained injectable IIFE scripts bundle every @bugsee/* package on purpose (one string, injected into a page that
+// has no module loader), so their source maps (`*.iife.js.map`, only the masking-only frame script writes one) are not read here; the
+// core registries are keyed on `globalThis` (`shared-registry.ts`) so even that copy shares them.
 //
 //   pnpm exec turbo run build && node scripts/check-dist-inlining.mjs [packagesDir]   # packagesDir: default, this repository's packages/
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -56,6 +57,7 @@ export function check(packagesDir = join(root, 'packages')) {
     // A private package (an e2e app, the harness) is never published: a stale build of one is not a release problem.
     if (!existsSync(dist) || isPrivate(join(packagesDir, dir, 'package.json'))) continue;
     for (const mapPath of maps(dist)) {
+      if (dir === 'webview' && mapPath.endsWith('.iife.js.map')) continue;
       scanned++;
       let sources;
       try {
