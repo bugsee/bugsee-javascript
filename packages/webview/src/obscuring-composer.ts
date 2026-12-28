@@ -1257,7 +1257,10 @@ export function createObscuringComposer(opts: {
     frameWatch ??= createSecureWatch({
       document,
       busy: () => source.busy(),
-      moved: () => source.moved(),
+      moved: () => {
+        source.invalidate(); // a pull may have moved this watch on past the change gate, which must not silence the way back
+        source.moved();
+      },
       // The end of a scroll's hold: a rule may have moved a frame since its last event, and a pull may have shown that to native
       // only, so it is posted whatever moved.
       settled: () => source.resend(),

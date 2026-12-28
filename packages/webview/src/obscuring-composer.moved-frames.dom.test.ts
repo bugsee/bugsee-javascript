@@ -385,6 +385,30 @@ describe('a frame element moved with no DOM record (#913)', () => {
       expect(c.last()).toEqual([200]);
     });
 
+    it('posts a frame moved back to its posted place, after a pull had shown where it went', async () => {
+      const f = sandboxed();
+      // no poll (the fallback without a ResizeObserver), which would post the moves by itself and hide the watch
+      const c = compose({
+        resizeObserver: class {
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      });
+      await settle();
+      document.body.appendChild(document.createElement('p')); // a record: the change gate remembers 50
+      await settle();
+      f.at.top = 200;
+      c.composer.snapshot(); // native holds 200, and the watch follows it
+      await settle();
+      const posts = c.pushed.length;
+      f.at.top = 50; // the rule is undone
+      moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
+      await settle();
+      expect(c.pushed).toHaveLength(posts + 1);
+      expect(c.last()).toEqual([50]);
+    });
+
     it('a pull after stop() creates no observer', async () => {
       sandboxed();
       const c = compose();
