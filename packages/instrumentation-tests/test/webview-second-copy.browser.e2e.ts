@@ -115,7 +115,12 @@ describe.each(ENGINES)('second copy of the bundle while the first runs - real $n
       await page.evaluate(() => new Promise((r) => setTimeout(r, 600)));
       expect((await posts()).filter((m) => m.k === 'hello').length).toBe(1); // no second hello
 
-      // (b) the control bridge keeps working: snapshot reads the NEW content only; a wrong token is still rejected
+      // (b) masking follows the new content: the written field is POSTED. Waited for before anything is pulled: a pull answers the signal
+      // that is out, and a change it has already read is then never pushed (#962)
+      await expect
+        .poll(async () => (await secureSets()).at(-1), { timeout: 15_000 })
+        .toEqual([expect.objectContaining({ top: 50, left: 60 })]);
+      // (c) the control bridge keeps working: snapshot reads the NEW content only; a wrong token is still rejected
       const snapshot = await page.evaluate(() =>
         JSON.parse(
           (
@@ -133,10 +138,7 @@ describe.each(ENGINES)('second copy of the bundle while the first runs - real $n
         (await page.evaluate(() => (window as unknown as { errs: string[] }).errs)).join('\n'),
       ).toMatch(/rejected an unauthenticated control message/);
 
-      // (c) masking follows the new content: the written field is POSTED, the old rect is gone, and a field added later is still seen
-      await expect
-        .poll(async () => (await secureSets()).at(-1), { timeout: 15_000 })
-        .toEqual([expect.objectContaining({ top: 50, left: 60 })]);
+      // (d) a field added later is still seen
       await page.evaluate(
         (field) => document.body.insertAdjacentHTML('beforeend', field),
         FIELD('later', 90, 10),
