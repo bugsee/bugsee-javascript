@@ -77,6 +77,10 @@ overrides:
   postcss-selector-parser@7: ^7.1.6
   # GHSA-6pq8-jhm2-2vcw et al. (via express, typed-rest-client); drop when they require >=6.16.1.
   qs@6: ^6.16.1
+  # GHSA-rfgr-cjwv-66j6: these three pin semver 7.7 with a tilde; drop each once it takes >=7.8.6.
+  '@microsoft/api-extractor>semver': ^7.8.6
+  '@rushstack/node-core-library>semver': ^7.8.6
+  '@stryker-mutator/instrumenter>semver': ^7.8.6
   # GHSA-wq5f-xc86-pv6w, GHSA-rgj7-g3m4-5g8c (miniflare pins sharp 0.35.2); drop when miniflare ships >=0.35.5.
   sharp@0.35: ^0.35.5
   # GHSA-68fv-2mgg-jv7q (via magicast, @vitest/coverage-v8); drop when magicast requires >=1.2.2.
