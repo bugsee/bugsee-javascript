@@ -1227,4 +1227,89 @@ describe('sanitizeBody — fails closed', () => {
     },
     LINEARITY_TEST_TIMEOUT_MS,
   );
+
+  it.each([
+    ['many quotes', (n: number) => `{${'"'.repeat(n)}`],
+    ['many apostrophes and colons', (n: number) => `{${"':".repeat(n)}`],
+    ['one long word', (n: number) => `{${'a'.repeat(n)}`],
+    ['much blank space before keys', (n: number) => `{${' '.repeat(n)}password:1,}`],
+  ])(
+    'stays linear looking for keys: %s',
+    (_what, build) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
+// What goes out of a JSON-shaped body that is no JSON document: the whole body only where the text pass cannot be sure of the value.
+describe('sanitizeBody — unparseable JSON, case by case', () => {
+  const R = REDACTED;
+  it.each([
+    // no sensitive key: the text stays
+    ['trailing comma', '{"city":"NY",}', '{"city":"NY",}'],
+    ['NaN', '{"n":NaN,"list":[1]}', '{"n":NaN,"list":[1]}'],
+    ['cut off inside an ordinary object', '{"a":{"b":"c', '{"a":{"b":"c'],
+    // a flat value: only it is lost
+    ['string, then NaN', '{"password":"p4ss","n":NaN}', `{"password":"${R}","n":NaN}`],
+    ['string, trailing comma', '{"password":"p4ss",}', `{"password":"${R}",}`],
+    ['single quotes', "{'password':'p4ss','a':1}", `{'password':'${R}','a':1}`],
+    ['number', '{"password":1234,"n":NaN}', `{"password":"${R}","n":NaN}`],
+    ['closed string at the cut', '{"a":1,"password":"p4ss"', `{"a":1,"password":"${R}"`],
+    ['escaped key', '{"pass\\u0077ord":"p4ss","n":NaN}', `{"pass\\u0077ord":"${R}","n":NaN}`],
+    ['escaped key, every letter escaped', '{"\\u0074oken":"p4ss",}', `{"\\u0074oken":"${R}",}`],
+    ['key with no value', '{"a":1,"password":', '{"a":1,"password":'],
+    // not sure: the whole body
+    ['object', '{"password":{"a":"p4ss"},"n":NaN}', R],
+    ['list', '{"password":["p4ss"],"n":NaN}', R],
+    ['object under an escaped key', '{"pass\\u0077ord":{"a":"p4ss"},}', R],
+    ['string cut off', '{"password":"p4ss', R],
+    ['string cut off under an escaped key', '{"pass\\u0077ord":"p4ss', R],
+    ['text after the value', '{"password":p4ss word,"n":NaN}', R],
+    ['two strings', '{"password":"a" "p4ss"}', R],
+    ['a bracket inside a bare value', '{"password":a[p4ss],}', R],
+    ['an unescaped quote in the value', '{"password":"p4"ss"}', R],
+    ['a Python bytes literal', "{'password': b'p4ss'}", R],
+    ['a comma inside a broken value', '{"password":"p4","ss","n":1}', R],
+    ['a comma inside a call', '{"password":f(1,"p4ss")}', R],
+    // a key the pair pass does not see
+    ['a missing comma', '{"a":1\n"password":"p4ss"}', R],
+    ['a comment before the key', '{"a":1,/*x*/"password":"p4ss"}', R],
+    ['a body cut at its start', '"password":"p4ss"}', R],
+    ['a bare key with a dash', '{api-key:"p4ss"}', R],
+    ['a bare key at the start of a body', 'password:"p4ss"}', R],
+    ['a bare key opening a line', '{"a":1\n  password:"p4ss"}', R],
+    ['a bare key right after a comment', '{/*x*/password:"p4ss"}', R],
+    ['a missing comma on one line', '{"a":1 "password":"p4ss"}', R],
+    ['a cut right after the comma', '{"password":"p4ss",', `{"password":"${R}",`],
+    ['a single-quoted key next', '{"password":"p4ss", \'b\':1,}', `{"password":"${R}", 'b':1,}`],
+    ['a bare key next', '{"password":"p4ss", c:2,}', `{"password":"${R}", c:2,}`],
+    ['a bare key after a comment', '{\n// login\npassword:"p4ss"}', R],
+    ['a key with other characters, holding an object', '{"user/password":{"a":"p4ss"},}', R],
+    // still only the value, or nothing
+    ['a comma after the last pair', '{"password":"p4ss" , }', `{"password":"${R}" , }`],
+    [
+      'a key after the value',
+      '{"password":"p4ss", \'b\': 1, c: 2,}',
+      `{"password":"${R}", 'b': 1, c: 2,}`,
+    ],
+    [
+      'the word quoted in running text',
+      '{"msg":"the \'password\' field","n":NaN}',
+      '{"msg":"the \'password\' field","n":NaN}',
+    ],
+    [
+      'the word in an ordinary string',
+      '{"msg":"reset password: now","n":NaN}',
+      '{"msg":"reset password: now","n":NaN}',
+    ],
+  ])('%s', (_case, body, out) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(out);
+  });
 });

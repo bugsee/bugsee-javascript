@@ -451,6 +451,17 @@ describe('JSONStringify on a page where a library put a toJSON on a prototype (#
     expect(calls).toBe(1);
   });
 
+  it('asks again a function that ran out of stack when asked', () => {
+    let deep = true;
+    replace(Array.prototype, 'toJSON', function (this: unknown[]): string {
+      if (deep) throw new RangeError('Maximum call stack size exceeded');
+      return libraryArray.call(this);
+    });
+    expect(() => JSONStringify([2])).toThrow(RangeError);
+    deep = false;
+    expect(JSONStringify([2])).toBe('[2]');
+  });
+
   it('asks a function put in place of a library one afresh', () => {
     replace(Array.prototype, 'toJSON', libraryArray);
     JSONStringify([2]);

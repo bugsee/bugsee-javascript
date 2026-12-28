@@ -2,8 +2,10 @@ import {
   ArrayIsArray,
   JSONParse,
   JSONStringify,
+  NumberParseInt,
   ObjectCreate,
   ObjectEntries,
+  StringFromCharCode,
   utf8ByteLength,
 } from '@bugsee/util';
 import { redactFormBody } from './pairs';
@@ -257,25 +259,47 @@ function redactDocument(text: string, options?: ShapeRedactionOptions): string {
   }
 }
 
-/** A key and its colon, in JSON-shaped text. */
-const JSON_KEY = /[{,]\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([A-Za-z_$][\w$]*))\s*:\s*/g;
-/** A string that ends. */
-const CLOSED_STRING = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y;
+/** A key and its colon wherever they stand, quoted or bare. The lengths are bounded and a bare one starts a word, so the scan is linear. */
+const ANY_KEY =
+  /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|(?<![\w$-])([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
+/** A value the pair pass replaces whole (or none), followed by nothing but the end, a closing bracket or the next pair. */
+const FLAT_VALUE =
+  /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*(?=$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:))/y;
 
-/** Whether a sensitive key holds what the pair pass cannot replace whole: an object, a list, or a string that never ends. */
+/** A key as JSON reads it: `\u0074oken` is `token`. */
+function isSensitiveJsonKey(key: string): boolean {
+  return isSensitiveKey(
+    key.replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
+      StringFromCharCode(NumberParseInt(hex, 16)),
+    ),
+  );
+}
+
+/**
+ * Whether the pair pass cannot be sure of the value of some sensitive key: it does not see the key (no `{` or `,` before it, a dash in a
+ * bare one), or the value is not a whole flat one with a next pair or a closing bracket after it (an object, a list, a string that never
+ * ends, text left behind).
+ */
 function holdsUnmaskable(body: string): boolean {
-  JSON_KEY.lastIndex = 0;
-  for (let found = JSON_KEY.exec(body); found !== null; found = JSON_KEY.exec(body)) {
-    if (!isSensitiveKey((found[1] ?? found[2] ?? found[3]) as string)) {
+  ANY_KEY.lastIndex = 0;
+  for (let found = ANY_KEY.exec(body); found !== null; found = ANY_KEY.exec(body)) {
+    const bare = found[3];
+    if (!isSensitiveJsonKey((found[1] ?? found[2] ?? bare) as string)) {
       continue;
     }
-    const at = JSON_KEY.lastIndex;
-    const first = body[at];
-    if (first === '{' || first === '[') {
-      return true;
+    let at = found.index - 1;
+    while (at >= 0 && isBlank(body[at])) {
+      at -= 1;
     }
-    CLOSED_STRING.lastIndex = at;
-    if ((first === '"' || first === "'") && !CLOSED_STRING.test(body)) {
+    const before = body[at];
+    const opens = before === '{' || before === ',';
+    // a word and a colon in running text is no key: a bare one counts after `{` `,`, a comment's end, at the start of the body or a line
+    const running = !opens && at >= 0 && before !== '/';
+    if (bare !== undefined && running && !body.slice(at + 1, found.index).includes('\n')) {
+      continue;
+    }
+    FLAT_VALUE.lastIndex = ANY_KEY.lastIndex;
+    if (!opens || bare?.includes('-') === true || !FLAT_VALUE.test(body)) {
       return true;
     }
   }
@@ -354,7 +378,7 @@ function redactJsonPairs(body: string): string {
       separator: string,
     ) => {
       const key = dq ?? sq ?? bare ?? '';
-      if (!isSensitiveKey(key)) {
+      if (!isSensitiveJsonKey(key)) {
         return match;
       }
       // Re-emit the key in the quoting style it arrived in, so only the VALUE's bytes change.

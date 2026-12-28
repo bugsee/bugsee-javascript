@@ -185,8 +185,9 @@ function isLibraryToJSON(kind: number): boolean {
       const text = TEXTS[kind] as string;
       wrong[kind] =
         text === '"' ? typeof answer === 'string' && answer[0] === text : answer === text;
-    } catch {
-      /* no function, or one of the page's that needs its own data: it stays */
+    } catch (error) {
+      // no function, or one of the page's that needs its own data: it stays. Out of stack says nothing about it: asked again next time.
+      if (error instanceof RangeError) asked[kind] = undefined;
     }
   }
   return wrong[kind] as boolean;
