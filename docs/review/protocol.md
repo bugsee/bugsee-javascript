@@ -142,7 +142,7 @@ The honest reading: the package is ~49 % executable code, ~25 % pure type declar
 
 ## Android parity check
 
-Verified directly against `/Users/alexeykarimov/Projects/Bugsee/android/sdk` (read-only).
+Verified directly against `<bugsee>/android/sdk` (read-only).
 
 **Confirmed matching:**
 

@@ -7,9 +7,9 @@ symbol ingestion in `appserver`) are still open. Design captured 2026-07-11. Sup
 crash processor), symbol tooling. No `appserver` ingestion change.
 
 > Research provenance: this design is grounded in a read-only survey of three repos — the Bugsee **worker**
-> (`/Users/alexeykarimov/Projects/Bugsee/worker`), **appserver**
-> (`/Users/alexeykarimov/Projects/Bugsee/appserver`), and the **Android SDK**
-> (`/Users/alexeykarimov/Projects/Bugsee/android/sdk`). File:line refs are as-surveyed and may drift; treat
+> (`<bugsee>/worker`), **appserver**
+> (`<bugsee>/appserver`), and the **Android SDK**
+> (`<bugsee>/android/sdk`). File:line refs are as-surveyed and may drift; treat
 > them as anchors, re-confirm at slice time.
 
 ---
