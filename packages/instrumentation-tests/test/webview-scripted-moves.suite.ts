@@ -254,7 +254,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     const acted = (await run(
       `const at = performance.timeOrigin + performance.now(); ${act};
         window.__firstRender = new Promise((done) => {
-          const sentinel = new window.__NativeIO(() => { sentinel.disconnect(); done(performance.timeOrigin + performance.now()); });
+          // the entry's time is the rendering update's; the callback runs in a task queued after it
+          const sentinel = new window.__NativeIO((entries) => { sentinel.disconnect(); done(performance.timeOrigin + entries[0].time); });
           sentinel.observe(document.documentElement);
         });
         return at`,
@@ -266,7 +267,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           new Promise((done) => setTimeout(() => done(null), ${NO_RENDER_MS}))])`)) as
         | number
         | null;
-      if (rendered === null) {
+      // the race's clock starts after the move, so the limit is also held from the move itself
+      if (rendered === null || rendered - acted > NO_RENDER_MS) {
         throw new Error(
           `no rendering update within ${NO_RENDER_MS} ms of the move: the engine drew nothing, so the case cannot judge`,
         );
@@ -308,16 +310,16 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       await expect
         .poll(at, { timeout: 5000, interval: 25, message: 'the moved field was never posted' })
         .toBeLessThan(Number.POSITIVE_INFINITY);
-      // of each stall of the page's thread, what came after that update: what came before is already left out
+      // of each stall of the page's thread, what fell between that update and the post: the rest could not delay it
       const stall = await page.evaluate(
-        (since) =>
+        ([since, until]) =>
           Math.max(
             0,
-            ...(window as unknown as { __gaps: [number, number][] }).__gaps.map(([time, gap]) =>
-              Math.min(gap, time - since),
+            ...(window as unknown as { __gaps: [number, number][] }).__gaps.map(
+              ([time, gap]) => Math.min(time, until) - Math.max(since, time - gap),
             ),
           ),
-        rendered,
+        [rendered, acted + (await at())] as const,
       );
       expect(
         (await at()) - unrendered,
