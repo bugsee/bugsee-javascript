@@ -384,7 +384,9 @@ const FRAME_RAW_BUDGET = 112 * KB; // (2026-12-28, #959 and what follows: see ab
 const FRAME_GZIP_BUDGET = 42 * KB; // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, #907: see the entry above RAW_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
 
 // (2026-12-28, #927: the masking-only sub-frame script, 49,879 B raw / 18,972 B gzip measured on main 6473d33be: about 2 KiB of headroom each)
-const FRAME_MASK_RAW_BUDGET = 51 * KB;
+// (2026-12-28) RAW 51 to 54 KiB (55,296 B): 51,854 B with #959 and #968 in, #964 adds 823 B (measured) and #973 will add some. It
+// goes down to measured + 2 KiB with the others when candidate 3 is built. Gzip stays at 21 KiB.
+const FRAME_MASK_RAW_BUDGET = 54 * KB;
 const FRAME_MASK_GZIP_BUDGET = 21 * KB;
 /** Everything the masking-only script is made of. A module that is not here needs a reason to be in every frame (#927). */
 const FRAME_MASK_MODULES = [
