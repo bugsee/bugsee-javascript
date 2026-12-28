@@ -24,6 +24,20 @@ async function main(): Promise<void> {
   if (has('exit0')) setTimeout(() => process.exit(0), 130);
   // `alive`: something else keeps the loop running; it ends the process with 7 if nothing else does.
   if (has('alive')) setTimeout(() => process.exit(7), 2_000);
+  // Survives through the capture callback, which the runtime prefers to the listeners.
+  if (has('capture')) {
+    process.setUncaughtExceptionCaptureCallback(() => {
+      process.exitCode = 5;
+    });
+  }
+  // A host listener that throws, and one added with `once`.
+  if (has('rethrow')) {
+    process.on('uncaughtException', () => {
+      throw new Error('the handler failed');
+    });
+  }
+  if (has('once')) process.once('uncaughtException', () => (process.exitCode = 5));
+  process.stdout.write('armed\n'); // the test requires it: a child that never got here compares nothing
   setTimeout(() => {
     if (rejects) void Promise.reject(new Error('rejected'));
     else throw new Error('thrown');

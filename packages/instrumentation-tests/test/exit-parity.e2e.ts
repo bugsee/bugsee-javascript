@@ -35,6 +35,12 @@ const CASES: ReadonlyArray<
   ['reject+caught+alive', []],
   ['reject+caught', [flag('throw')]],
   ['reject+caught', [flag('strict')]],
+  ['reject+capture', []],
+  ['reject+capture', [flag('throw')]],
+  ['reject+rethrow', []],
+  ['reject+rethrow', [flag('throw')]],
+  ['reject+once', []],
+  ['reject+once', [flag('strict')]],
   ['reject+exit0+alive', []],
   ['throw+exit0+alive', []],
   ['reject', ['--unhandled-rejections', 'warn']],
@@ -48,13 +54,19 @@ async function exitCode(
   bin: string,
   args: readonly string[],
   env: Record<string, string> = {},
-): Promise<number | string> {
+): Promise<number> {
   const dataDir = await mkdtemp(join(tmpdir(), 'bugsee-exit-'));
   try {
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
       const options = { timeout: 20_000, env: { ...process.env, ...env } };
-      execFile(bin, [...args, dataDir], options, (error) => {
-        resolve(error === null ? 0 : (error.code ?? `killed: ${error.signal}`));
+      execFile(bin, [...args, dataDir], options, (error, stdout, stderr) => {
+        const code = error === null ? 0 : error.code;
+        // A child that was killed, never started, or died before the event would "match" another that did the same.
+        if (typeof code !== 'number' || !stdout.includes('armed')) {
+          reject(new Error(`the scenario did not run: ${String(error)}\n${stderr}`));
+        } else {
+          resolve(code);
+        }
       });
     });
   } finally {

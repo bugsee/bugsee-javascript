@@ -202,6 +202,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     | { readonly request: ReportingRequest; readonly init: UncaughtInit; readonly at: number }
     | undefined;
   readonly #now: () => number;
+  readonly #isHandedOver: (thrown: unknown) => boolean;
   #detections = 0; // counts detections: a nested one (a `before` hook that throws again) outranks the outer one that is still filing
 
   constructor(
@@ -209,9 +210,11 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     enrichFrames?: FrameEnricher,
     isFatal?: FatalPredicate,
     now: () => number = () => performance.now(),
+    isHandedOver: (thrown: unknown) => boolean = () => false,
   ) {
     super(proc, enrichFrames, isFatal);
     this.#now = now;
+    this.#isHandedOver = isHandedOver;
   }
 
   protected override onStop(): void {
@@ -220,6 +223,8 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   }
 
   protected onDetected(thrown: unknown): void {
+    // A rejection the SDK threw again for the runtime to hand to the host: already filed, as a rejection.
+    if (this.#isHandedOver(thrown)) return;
     // A newer exception supersedes the pending one FIRST (before anything here can throw): it is the one the process is dying of.
     this.#pending = undefined;
     const detection = ++this.#detections;
@@ -320,8 +325,9 @@ export function createUncaughtExceptionProvider(
   enrichFrames?: FrameEnricher,
   isFatal?: FatalPredicate,
   now?: () => number,
+  isHandedOver?: (thrown: unknown) => boolean,
 ): UncaughtExceptionDetection {
-  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal, now);
+  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal, now, isHandedOver);
 }
 
 /** Detect `unhandledRejection` and report it as an error. */

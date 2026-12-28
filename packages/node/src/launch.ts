@@ -100,6 +100,7 @@ import { BugseeOption, DEFAULT_FILENAMES, type EnvironmentEnvelope } from '@bugs
 import { processTrackerFor } from '@bugsee/trackers/node';
 import {
   normalizeTimeout,
+  ObjectIs,
   readCallerOptions,
   reportGuarded,
   reportOncePerMessage,
@@ -238,6 +239,7 @@ export interface NodeRuntime extends ProcessEvents {
   exit(code?: number): void;
   exitCode?: number | string | null | undefined;
   prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+  nextTick?(callback: () => void): void;
 }
 
 export interface BugseeLaunchOptions {
@@ -1376,10 +1378,21 @@ function buildLaunch(
     const exitsOnUncaught = (): boolean =>
       (options.exitOnUncaught ?? true) &&
       foreignListenersBeforeEmit(proc, 'uncaughtException') === 0;
+    // The rejection being thrown again for the runtime to hand to the host's uncaughtException handling: not a second report. One
+    // slot, set right before the throw, so nothing piles up when no listener gets it (a capture callback, `detectCrash: false`).
+    let handedOver: { readonly reason: unknown } | undefined;
+    const isHandedOver = (thrown: unknown): boolean => {
+      if (handedOver === undefined || !ObjectIs(handedOver.reason, thrown)) return false;
+      handedOver = undefined;
+      return true;
+    };
     /** Without the SDK the runtime would have handed a rejection to the host's `uncaughtException` handling. */
     const hostCatchesRejection = (): boolean =>
       rejectionRaisesUncaught(proc as RejectionRuntime) &&
-      (foreignListeners(proc, 'uncaughtException').length > 0 ||
+      // Under `strict` the runtime has raised it already, so a `once` listener is gone by now: count what was there before.
+      ((rejectionIsStrict(proc as RejectionRuntime)
+        ? foreignListenersBeforeEmit(proc, 'uncaughtException')
+        : foreignListeners(proc, 'uncaughtException').length) > 0 ||
         (
           proc as { hasUncaughtExceptionCaptureCallback?: () => boolean }
         ).hasUncaughtExceptionCaptureCallback?.() === true);
@@ -1393,6 +1406,7 @@ function buildLaunch(
       enrichFrames,
       firstFatal(exitsOnUncaught),
       () => clock.monotonicNow(),
+      isHandedOver,
     );
     client.addDetectionProvider(uncaughtDetection);
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
@@ -1595,18 +1609,19 @@ function buildLaunch(
     const bugseeIsSoleHandler = (event: string): boolean =>
       foreignListenersBeforeEmit(proc, event) === 0;
 
-    // Set just before the SDK's own `proc.exit(1)` (a rejection under `preserve`; an uncaught crash clears the pending report itself): that exit is not a host listener's
-    // doing, and its flush window may have timed out with an earlier surviving report still unread.
-    let sdkExiting = false;
+    // Set when the SDK sets the exit code 1 itself (a fatal event it then flushes before exiting, or `warn-with-error-code`): an exit
+    // with 1 is then not a host listener's doing, and its flush window may have timed out with an earlier surviving report still unread.
+    let sdkSetExitCode = false;
     const restoreExitCode = markOwnHandler((): void => {
       proc.exitCode = 1;
     });
     // The process is ending with 1 as it would have without the SDK, which only delays it to flush the report. The code is set NOW:
     // Bun may run the handler once its loop has drained and end the process there. And it is restored on the way out: an application
-    // that leaves with success during the flush would already have been dead. Prepended, so a host `exit` listener still has the last word.
+    // that exits during the flush, with whatever code, would already have been dead. Prepended: a host `exit` listener added later still
+    // has the last word.
     const holdFatalExitCode = (): void => {
       proc.exitCode = 1;
-      sdkExiting = true; // the code on the way out is the SDK's doing, not a host listener's
+      sdkSetExitCode = true;
       proc.off('exit', restoreExitCode);
       (proc.prependListener ?? proc.on).call(proc, 'exit', restoreExitCode);
     };
@@ -1653,12 +1668,20 @@ function buildLaunch(
       if (!bugseeIsSoleHandler('unhandledRejection')) {
         return; // the host already handles rejections — Node's default was never in play
       }
-      if (hostCatchesRejection()) {
+      // `warn` is the caller's choice to print and keep running: the host's uncaughtException handling stays out of it.
+      if (rejectionMode === 'preserve' && hostCatchesRejection()) {
         // Our listener stopped the runtime from handing it over, so hand it over. Under `strict` the runtime already has.
         if (!rejectionIsStrict(proc as RejectionRuntime)) {
-          for (const listener of foreignListeners(proc, 'uncaughtException')) {
-            listener.call(proc, reason, 'unhandledRejection');
+          // Thrown again, so the runtime itself delivers it: to the capture callback or the listeners, with their `once` and their
+          // fatal throw.
+          const again = (): never => {
+            handedOver = { reason };
+            throw reason;
+          };
+          if ((proc as RejectionRuntime).versions?.bun !== undefined) {
+            again(); // Bun runs nothing scheduled here once its loop has drained: thrown from this very listener
           }
+          (proc.nextTick?.bind(proc) ?? queueMicrotask)(again);
         }
         return;
       }
@@ -1666,7 +1689,7 @@ function buildLaunch(
       // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
       // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
       if (rejectionSetsExitCode(proc as RejectionRuntime)) {
-        sdkExiting = true;
+        sdkSetExitCode = true;
         proc.exitCode = 1;
       }
       if (rejectionMode !== 'preserve' || !nodeTerminatesOnRejection(proc as RejectionRuntime)) {
@@ -1706,7 +1729,8 @@ function buildLaunch(
     // exception, core only upgrades a report assembly has not read, and the SDK's own exit is skipped here). Any other exit code (0) changes nothing. The
     // marker rewrite is synchronous, so the order against the buffer flush below does not matter.
     const upgradeOnExit = (code: unknown): void => {
-      if (!sdkExiting) uncaughtDetection.upgradeOnExit(code);
+      // Any other non-zero code is one the host chose.
+      if (!(sdkSetExitCode && code === 1)) uncaughtDetection.upgradeOnExit(code);
     };
     if (detectCrash) {
       proc.on('exit', upgradeOnExit);
