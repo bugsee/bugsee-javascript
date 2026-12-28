@@ -35,6 +35,11 @@ describe('unnamedMapPlugin', () => {
     ).toEqual({ 'a.iife.js': code, 'a.iife.js.map': map });
   });
 
+  it('removes every one of them: rollup and tsup each append their own', async () => {
+    const comment = '//# sourceMappingURL=a.js.map';
+    expect(await run({ 'a.js': `x();${comment}\n${comment}` })).toEqual({ 'a.js': 'x();' });
+  });
+
   it('removes it when a newline follows, and leaves a script without one as it is', async () => {
     expect(await run({ 'a.js': 'x()\n//# sourceMappingURL=a.js.map\n', 'b.js': 'y()\n' })).toEqual({
       'a.js': 'x()\n',

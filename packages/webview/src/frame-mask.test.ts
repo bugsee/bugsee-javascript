@@ -79,6 +79,19 @@ describe('the masking-only sub-frame script (#927)', () => {
     expect(frame.active).toBe(true);
   });
 
+  it('run again in the same window (a rewritten document), says so without a word about capture', async () => {
+    const first = launch();
+    vi.resetModules(); // a second evaluation of the script
+    const copy = await import('./frame-mask');
+    const onError = vi.fn();
+    const second = copy.launchFrameMaskWithSeams({ window: first.w, document: doc(), onError });
+    live.push(second);
+    expect(second.active).toBe(true);
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      'BugseeWebViewFrame.launch was called again in this window',
+    ]);
+  });
+
   it('the page-reachable launch reads `capture` from its options, and reports it', () => {
     const { w, postMessage } = subWindow();
     const onError = vi.fn();

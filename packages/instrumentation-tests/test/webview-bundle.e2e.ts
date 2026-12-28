@@ -29,6 +29,7 @@
 // only for its source inputs (the Electron exclusion).
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { SourceMap, type SourceMapPayload } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
@@ -518,8 +519,21 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
       readFileSync(join(outDir, `${FRAME_MASK_NAME}.iife.js.map`), 'utf8'),
     ) as {
       sources: string[];
+      sourcesContent: string[];
     };
-    expect(map.sources.some((source) => source.endsWith('frame-launch.ts'))).toBe(true);
+    // ... and it is the map of THIS file: a place in the script leads to the line of source that says the same
+    const symbolicate = new SourceMap(map as unknown as SourceMapPayload);
+    for (const literal of ['this script only masks', 'sdkFrameLocations', 'attachShadow']) {
+      const at = mask.code.indexOf(literal);
+      expect(at, `${literal} is in the script`).toBeGreaterThan(-1);
+      const before = mask.code.slice(0, at).split('\n');
+      const entry = symbolicate.findEntry(before.length - 1, (before.at(-1) as string).length) as {
+        originalSource: string;
+        originalLine: number;
+      };
+      const source = map.sources.indexOf(entry.originalSource);
+      expect(map.sourcesContent[source]?.split('\n')[entry.originalLine], literal).toContain(literal);
+    }
     expect(mask.code).not.toContain('//# sourceMappingURL');
   });
 });

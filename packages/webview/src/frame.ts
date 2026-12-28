@@ -26,7 +26,10 @@ const startNetworkCapture: FrameCaptureHook = (seams, repeat, onError) => {
 
 /** The sub-frame script's launch with the seams honoured. NOT for page-reachable surfaces. */
 export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): BugseeWebViewFrame {
-  return launchMaskingFrame(seams, startNetworkCapture);
+  return launchMaskingFrame(seams, {
+    startCapture: startNetworkCapture,
+    repeatNote: ': network capture is not started twice',
+  });
 }
 
 /** Launch the sub-frame script (the page-reachable `BugseeWebViewFrame.launch`): see `pageSeams` for what is read. */

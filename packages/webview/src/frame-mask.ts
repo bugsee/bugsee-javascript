@@ -29,7 +29,7 @@ const refuseCapture: FrameCaptureHook = (seams, _repeat, onError) => {
 };
 
 export function launchFrameMaskWithSeams(seams: BugseeWebViewFrameSeams = {}): BugseeWebViewFrame {
-  return launchMaskingFrame(seams, refuseCapture);
+  return launchMaskingFrame(seams, { startCapture: refuseCapture, repeatNote: '' });
 }
 
 /** The page-reachable `BugseeWebViewFrame.launch` of the masking-only script. */

@@ -93,7 +93,7 @@ function hostRead<T>(read: () => T, onError?: (error: unknown) => void): T | und
  */
 export function launchMaskingFrame(
   seams: BugseeWebViewFrameSeams,
-  startCapture: FrameCaptureHook,
+  { startCapture, repeatNote }: FrameVariant,
 ): BugseeWebViewFrame {
   if (running !== undefined) {
     if (told.tell(seams.onError)) {
@@ -138,9 +138,7 @@ export function launchMaskingFrame(
     neverThrow(
       () =>
         onError?.(
-          new Error(
-            'BugseeWebViewFrame.launch was called again in this window: network capture is not started twice',
-          ),
+          new Error(`BugseeWebViewFrame.launch was called again in this window${repeatNote}`),
         ),
       undefined,
     );
@@ -243,3 +241,10 @@ export type FrameCaptureHook = (
   repeat: boolean,
   onError: ((error: unknown) => void) | undefined,
 ) => Pick<FrameCapture, 'stop'> | undefined;
+
+/** What tells the two sub-frame scripts apart. */
+export interface FrameVariant {
+  startCapture: FrameCaptureHook;
+  /** What the second evaluation of the script in a window is told it does not do, appended to the message. */
+  repeatNote: string;
+}

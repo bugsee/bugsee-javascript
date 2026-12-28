@@ -22,7 +22,7 @@ const IIFE_FILE = 'bugsee-webview.iife.js';
 const FRAME_IIFE_FILE = 'bugsee-webview-frame.iife.js';
 const FRAME_MASK_IIFE_FILE = 'bugsee-webview-frame-mask.iife.js';
 
-function iifeConfig(name: string, file: string, globalName: string, map?: 'external'): Options {
+function iifeConfig(name: string, file: string, globalName: string, mapped = false): Options {
   return {
     entry: { [name]: file },
     format: ['iife'],
@@ -32,7 +32,9 @@ function iifeConfig(name: string, file: string, globalName: string, map?: 'exter
     target: esbuildTargets(ENGINE_FLOOR),
     minify: true,
     treeshake: true,
-    sourcemap: false,
+    // tsup's OWN switch: `treeshake` rewrites esbuild's output through rollup, and only this makes tsup carry the map through
+    // that rewrite. A map set on esbuild alone describes the script before it, and symbolicates to the wrong lines.
+    sourcemap: mapped,
     dts: false,
     clean: false, // never wipe — baseConfig owns the clean (and excludes this file)
     // Core modules the WebView never takes a path into are swapped for throwing stubs (build/lean-core-plugin.ts).
@@ -40,13 +42,9 @@ function iifeConfig(name: string, file: string, globalName: string, map?: 'exter
     // The metafile feeds the per-module size report and the manifest (scripts/size-report.ts); see build/metafile-plugin.ts.
     esbuildOptions: (options) => {
       options.metafile = true;
-      // `external`: the map is written beside the script, and no comment naming it is added to what hosts inject
-      if (map !== undefined) {
-        options.sourcemap = map;
-      }
     },
     noExternal: [/.*/], // bundle everything (self-contained injectable)…
-    ...(map !== undefined ? { plugins: [unnamedMapPlugin()] } : {}),
+    ...(mapped ? { plugins: [unnamedMapPlugin()] } : {}),
     // …deliberately with NO `external` carve-out for `node:*`: tsup unconditionally skips its own
     // `externalPlugin` — the thing that reads the `external`/`noExternal` config arrays — whenever
     // `format === 'iife'` (node_modules/tsup/dist/index.js: `format !== "iife" && externalPlugin(...)`).
@@ -86,6 +84,6 @@ export default defineConfig([
     'bugsee-webview-frame-mask',
     'src/iife-frame-mask.ts',
     'BugseeWebViewFrame',
-    'external',
+    true,
   ),
 ]);

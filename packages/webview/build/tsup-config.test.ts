@@ -47,7 +47,10 @@ describe('the IIFE targets of tsup.config.ts', () => {
       const options: { sourcemap?: unknown } = {};
       (c.esbuildOptions as (o: typeof options) => void)(options);
       const mapped = name === 'bugsee-webview-frame-mask';
-      expect(options.sourcemap).toBe(mapped ? 'external' : undefined);
+      expect(c.sourcemap).toBe(mapped);
+      const esbuild: { sourcemap?: unknown } = {};
+      (c.esbuildOptions as (o: typeof esbuild) => void)(esbuild);
+      expect(esbuild.sourcemap).toBeUndefined(); // on esbuild alone the map would miss tsup's rewrite
       expect((c.plugins ?? []).map((p) => p.name)).toEqual(mapped ? ['bugsee-unnamed-map'] : []);
     }
   });
