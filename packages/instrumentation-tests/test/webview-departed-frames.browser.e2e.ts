@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   {
@@ -130,6 +130,7 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
   async function boot(old: 'same' | 'cross'): Promise<Page> {
     topBody = `<!doctype html><body style="margin:0"><iframe id="child" src="${origins[old]}/first" style="position:absolute;left:${AT.left}px;top:${AT.top}px;width:300px;height:300px;border:0"></iframe></body>`;
     const page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.goto(`${origins.same}/top`);
     await page.evaluate(() => {
       const w = window as unknown as { __posts: string[]; BugseeBridge: { post(s: string): void } };

@@ -620,7 +620,7 @@ Tests: `packages/core/src/client-detected-logexception.test.ts` (loop caps at th
 
 ## 2026-12-10 — Server request QUERY STRING never reaches a bundle (live-verification D1)
 
-Found by the pre-release live run (`/Volumes/External2TB/tmp-claude/beta-live/meta/REPORT.md` D1): Next.js and Nuxt SERVER error
+Found by the pre-release live run (`<scratch>/beta-live/meta/REPORT.md` D1): Next.js and Nuxt SERVER error
 reports carried `path: /api/boom?token=…` in `request.json`'s description. Root cause: `onRequestError` hands the adapter
 `request.path` and Nitro's `event.path`, BOTH INCLUDING the query string, and `@bugsee/adapter-kit` `renderAttribution` wrote the
 value verbatim; SvelteKit / Astro / React Router pass `url.pathname` (query already stripped) so they never leaked. The canary
@@ -1740,7 +1740,7 @@ its first consumer. Design references (Sentry/Faro/Datadog/Honeycomb/Embrace) in
 
 ### Cross-project distributed tracing — BACKEND COMPLETE (2026-06-22, on `main`) → `docs/design/cross-project-tracing.md`
 A FE→BE→FE single distributed transaction, OTel-interoperable (wire = W3C trace-context), conforming to the
-cross-SDK **Bugsee OTLP Profile v1** (`~/Projects/Bugsee/dev-docs/bugsee-otlp-profile-v1.md`) from the start.
+cross-SDK **Bugsee OTLP Profile v1** (`<bugsee>/dev-docs/bugsee-otlp-profile-v1.md`) from the start.
 Built as the *native* (non-OTel-gated) propagation substrate so the upcoming **frontend adapters plug into a
 finished protocol**. All slices test-first → per-entity mutator → multi-agent review to convergence:
 - **X0** per-launch **session-correlation id** (`@bugsee/util` `randomId`), sent at `/v2/sessions`, exposed
@@ -2552,7 +2552,7 @@ against a real browser / real Nuxt / real router (structural doubles and fake wi
 - **Binding standards** — `docs/implementation-standards.md` (TDD §2, mutator loop §2, multi-agent review §6, coverage gates §4).
 - **Tooling & commands** — `docs/dev-environment.md`.
 - **Per-session distilled rules** — `CLAUDE.md`.
-- **Android parity reference** — `/Users/alexeykarimov/Projects/Bugsee/android/sdk` (API + architecture target; Sentry/Firebase are *internal design references only*, never migration sources).
+- **Android parity reference** — `<bugsee>/android/sdk` (API + architecture target; Sentry/Firebase are *internal design references only*, never migration sources).
 - **Adversarial review + remediation** — `docs/review/` (the per-package reports) and `docs/review/REMEDIATION-PLAN.md` (the wave plan, every status, and the reasoning behind each decision — including items closed as NOT-a-defect with the measurement behind them).
 - **Memory (cross-session, my notes)** — `~/.claude/projects/.../memory/` (notable: `node-build-state.md`, `launch-options-scheme.md`, `core-package-complete-feat-core.md`, `capture-shared-package.md`, `git-remote-is-gerrit.md`, `core-typecheck-gotcha.md`).
 

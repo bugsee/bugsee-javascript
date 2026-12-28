@@ -233,7 +233,7 @@ const writeBack = (chunks: readonly Chunk[], scrubbed: string): string => {
 const startsWithAt = (text: string, from: number, to: number): boolean => {
   let i = from;
   while (i < to && isBlank(text.charCodeAt(i))) i++;
-  return text.startsWith('at ', i);
+  return text.slice(i, i + 3) === 'at ';
 };
 
 /** `text[from, to)` ends in `:line:col`, with the `)` that closes a V8 frame optionally after it. */
@@ -812,7 +812,7 @@ export function scrubStackLikeTextOverBound(
   let boundary = lastFrameStart(head);
   // A ` at ` inside a path (`look at files/a.js`) is no frame start: when the frame before it is left open, what is kept would end inside that frame, so the cut
   // goes back to it (repeating while the one before is open too). The line breaks are searched once, the ` at `s each from where the last one was found: linear.
-  if (boundary > 0 && head.startsWith(' at ', boundary)) {
+  if (boundary > 0 && head.slice(boundary, boundary + 4) === ' at ') {
     const line = MathMax(
       head.lastIndexOf('\n', boundary - 1),
       head.lastIndexOf('\\n', boundary - 2),

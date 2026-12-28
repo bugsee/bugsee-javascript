@@ -235,10 +235,9 @@ export function createChunkCaptureStore(
       // An open replay part that cannot be shed is the excess: if evicting every closed data part would still not fit,
       // the loss would buy nothing, so keep the in-window logs and let the cap be a soft bound. (Without a visual part
       // the old rule stands: the newest, oversized record is kept and the history before it goes.)
-      if (
-        openVisual.size > 0 &&
-        totalBytes - closedData.reduce((sum, part) => sum + part.byteSize, 0) > maxDataSizeBytes
-      ) {
+      let closedBytes = 0;
+      for (const part of closedData) closedBytes += part.byteSize;
+      if (openVisual.size > 0 && totalBytes - closedBytes > maxDataSizeBytes) {
         break;
       }
       evictPart(oldest);

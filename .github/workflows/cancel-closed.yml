@@ -1,0 +1,25 @@
+name: Cancel CI of a closed pull request
+
+# A merged or closed pull request's CI run is of no use, and it holds runners that the whole organisation shares (20 concurrent
+# jobs on this plan). A run of this workflow joins CI's concurrency group for that pull request and so cancels it. It needs no
+# token permission and runs nothing of the pull request. The group carries the pull request's ref, never `main`'s.
+# (packages/instrumentation-tests/test/ci-shards.test.ts holds the group equal to ci.yml's.)
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ci-CI-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: Cancel the closed pull request's CI run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Nothing to do (joining the concurrency group cancelled the run)
+        run: 'true'

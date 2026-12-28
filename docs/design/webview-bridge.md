@@ -341,7 +341,11 @@ same-origin srcdoc frame):
    times per collected rect). A signal waits one animation frame (a timer behind it,
    at once without either; the request is cancelled when the timer wins) and is dropped if a collection happened meanwhile, so a script's scroll adds no post. Constructors are pinned at load; 64 fields of a frame are watched, those with a box first (the rest behave as before); move observers are rebuilt
    at most every 100 ms; a signal arriving while the sampler is pending is dropped before anything is read. A pull (`snapshot()`) does not
-   re-arm: it tells the pushed side nothing. Open: a rule that moves an `<iframe>` holding secure fields, which only the composer can see; in Chromium mobile, a page made wider
+   re-arm: it tells the pushed side nothing. A rule that moves an `<iframe>` is seen only by its parent: the composer runs a second watch over the frame elements its last
+   `compose()` masked (reported secure areas, or whole and not still loading), with the rects that compose read, from the page's
+   `load` on. It is held with the field watch while this document scrolls (#953), and the composer posts what moved when the hold ends
+   (the same set twice where a field moved as well), arming no sample. A pull follows the frames as an emit does; where that moves the watch on, it also clears the change gate, so that the way back is posted. A frame partly in view gets a second observer, as a field does.
+   Open: a frame still loading; in Chromium mobile, a page made wider
    only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
    place until the 100 ms sample (83-91 ms measured on the pushed rects, 40-43 ms without the watch). Carrying the left rect in the push
    was tried and dropped: both native hosts discard the pushed payload and pull `snapshot()`.
@@ -647,8 +651,13 @@ A `launch()` is a repeat, ignored, in two cases: (1) while another `launch()` of
   legacy masking on the strength of that coverage (**D-A7**): the claim arrives from the page, so it cannot be
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
   conformance harness.
+- **One `secure` message per pull (#962) — DONE.** Natives read the areas only with `snapshot()`; the message is a signal. While one is unanswered (at most 500 ms)
+  the top frame neither composes nor posts for a change; the pull does all of it. If something was held back and no pull came, it re-signals 0.5, 1.5 and 3.5 s
+  after the first signal, then stops. Fail-closed answers, the `snapshot` command and `pageshow` (persisted) are not held, and nothing is held before a page timer
+  has been seen to run. Costs: a lost signal delays the mask by up to 500 ms when a later change was held back behind it (with none, nothing is posted again); a host that never pulls gets about one message per 500 ms on a changing page; a page that itself calls `snapshot()` or clears all timers cancels the re-signals;
+  a lost follow-up pull or lost answer can only be closed by native.
 - **Repeated EMPTY `secure` messages (#911) — DONE.** Native pulls on every `secure`, and frames loading made the top post the same set over and over.
-  A `secure` message whose set is EMPTY, repeating an empty set native already has, is delayed until 250 ms after the last post or `snapshot()` answer, and posted then (an answer given while one is already waiting does not move it). Any other set is posted as before, and the native `snapshot` command and a second `start()` always post at once. A fresh read, as a pull makes it (the same-origin child documents reconciled, the page's own fields re-read), must be empty too. Where page timers are missing or throwing, or the clock is broken, it is posted at once. A delayed post is lost only if the page clears or disables its own timers; the next compose after 250 ms then posts. A `snapshot()` answer counts as what native has. **Why only the empty set:** a repeat makes native pull again, and that later pull can read
+  A `secure` message whose set is EMPTY, repeating an empty set native already has, is delayed until 250 ms after the last post or `snapshot()` answer, and posted then (an answer given while one is already waiting does not move it). Any other set is posted at once (except while a `secure` message is unanswered, #962 below), and the native `snapshot` command always posts at once. A fresh read, as a pull makes it (the same-origin child documents reconciled, the page's own fields re-read), must be empty too. Where page timers are missing or throwing, or the clock is broken, it is posted at once. A delayed post is lost only if the page clears or disables its own timers; the next compose after 250 ms then posts. A `snapshot()` answer counts as what native has. **Why only the empty set:** a repeat makes native pull again, and that later pull can read
   a newer position than the compose did; with anything to mask, holding repeats left fields bare longer (measured: 211 against 42 ms per CSS
   transition; on iOS a fixed field during a scroll). An empty set has nothing that can move, unless a child frame reported a field that is clipped out of its frame: then it is not held. **Why delayed, not dropped:** a lost or failed pull of the
   empty set can leave a host masking the whole view on a static page; the delayed post gives it another pull. The saving is therefore only on pages

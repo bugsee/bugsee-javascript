@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -94,6 +94,7 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
     pageScript = '',
   ): Promise<void> {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.route('http://*.test/**', (route) => {
       const url = route.request().url();
       return route.fulfill({
@@ -216,6 +217,7 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
 
   it('an XHTML page with a swallowing dispatchEvent is not blacked out', async () => {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.route('http://top.test/', (route) =>
       route.fulfill({
         contentType: 'application/xhtml+xml',
@@ -256,6 +258,7 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
     // the race is a matter of task order: tried until it was seen (WebKit sees it almost every time)
     for (let attempt = 0; attempt < 10 && lateMarks < 3; attempt += 1) {
       page = await browser.newPage();
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       await page.route('http://top.test/**', async (route) => {
         const url = route.request().url();
         if (url === 'http://top.test/ok') {

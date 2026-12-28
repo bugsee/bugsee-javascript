@@ -1,5 +1,6 @@
 import { BugseeError, type HttpTransport } from '@bugsee/core';
 import type { TransactionWire } from '@bugsee/performance';
+import { JSONStringify } from '@bugsee/util';
 import { toOtlpExportRequest } from './to-otlp';
 
 // Produce: the lightweight OTLP/HTTP-JSON trace exporter. Maps a batch of Bugsee transactions
@@ -36,7 +37,7 @@ export function createOtlpTraceExporter(
     const response = await options.transport(options.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...options.headers },
-      body: JSON.stringify(request),
+      body: JSONStringify(request),
     });
     if (response.status < 200 || response.status >= 300) {
       throw new BugseeError(`OTLP trace export failed (${response.status})`, response.status);

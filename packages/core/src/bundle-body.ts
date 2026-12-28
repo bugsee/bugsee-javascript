@@ -34,12 +34,18 @@ export function isBundleBody(value: BundleBodyLike): value is BundleBody {
   return !ArrayBuffer.isView(value);
 }
 
+function totalLength(chunks: readonly Uint8Array[]): number {
+  let length = 0;
+  for (const chunk of chunks) length += chunk.length;
+  return length;
+}
+
 function concat(chunks: readonly Uint8Array[]): Uint8Array {
   const [only] = chunks;
   if (chunks.length === 1 && only !== undefined) {
     return only;
   }
-  const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  const out = new Uint8Array(totalLength(chunks));
   let offset = 0;
   for (const chunk of chunks) {
     out.set(chunk, offset);
@@ -52,7 +58,7 @@ function concat(chunks: readonly Uint8Array[]): Uint8Array {
 export function createMemoryBody(input: readonly Uint8Array[]): BundleBody {
   // Snapshot the list (the chunks themselves are not copied) so a caller reusing its array cannot change the body.
   const chunks = input.slice();
-  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const size = totalLength(chunks);
   // Joined lazily and ONCE: bytes() and peek() then hand out the same array instead of a new copy per call.
   let joined: Uint8Array | undefined;
   const whole = (): Uint8Array => {

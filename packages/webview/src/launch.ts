@@ -1516,6 +1516,8 @@ function launchCore(
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
       // masking fails closed: anything but an explicit `false` (or absent) turns the silent-frame mask on
       ...(bridgeSlot.maskSilent ? { maskSilentFrames: true } : {}),
+      // both natives read the areas with `snapshot()` and take the message only as a signal (#962)
+      skipWhileSignalled: true,
       seq,
     });
   }

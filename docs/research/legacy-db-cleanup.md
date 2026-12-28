@@ -4,7 +4,7 @@ Status: built, **opt-in, off by default** (`launch(token, { deleteDrainedLegacyD
 `CoexistenceOptions.deleteDrainedLegacyDatabases` in `@bugsee/browser-utils`). Owner decision 2026-12-22 (option a on #595).
 Code: `packages/browser-utils/src/legacy-cleanup.ts` (guards) and `coexistence.ts` (the pass report, the trigger).
 Real-browser matrix: `packages/instrumentation-tests/test/legacy-cleanup.browser.e2e.ts` (Chromium, Firefox, WebKit; CI shard
-`instrumentation-legacy-cleanup`). Findings below are the lines that file prints (`FINDING ...`).
+`instrumentation-c`). Findings below are the lines that file prints (`FINDING ...`).
 
 ## What is deleted, and when
 

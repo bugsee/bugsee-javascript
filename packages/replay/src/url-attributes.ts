@@ -860,7 +860,7 @@ function scrubImportStrings(value: string): Edit[] {
     const [name, nameEnd] = readName(value, at + 1);
     if (!IMPORT_NAME.test(name)) continue;
     let open = nameEnd;
-    while (isCssBlank(value[open]) || value.startsWith('/*', open)) {
+    while (isCssBlank(value[open]) || value.slice(open, open + 2) === '/*') {
       open = isCssBlank(value[open]) ? open + 1 : tokenEnd(value, open, true);
     }
     if (value[open] !== '"' && value[open] !== "'") continue;
@@ -901,7 +901,8 @@ function chainOfReadings(
 ): Edit[] {
   let done: Edit[] = [];
   let current = value;
-  for (const [index, reading] of readings.entries()) {
+  for (let index = 0; index < readings.length; index += 1) {
+    const reading = readings[index] as Reading;
     // (until the chain has changed the text, it is the same reading of the same text)
     const found = current === value ? (own[index] as Edit[]) : reading(current);
     if (found.length > 0) {

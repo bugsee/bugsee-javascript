@@ -195,8 +195,11 @@ export function createJournaledBlobStore(
     }
     return out;
   };
-  const sizeOf = (entries: Array<{ size: number }>): number =>
-    entries.reduce((sum, entry) => sum + entry.size, 0);
+  const sizeOf = (entries: Array<{ size: number }>): number => {
+    let total = 0;
+    for (const entry of entries) total += entry.size;
+    return total;
+  };
   /** Removes the OLDEST of `entries` until they hold at most `budget`; whether any went. */
   const dropOldest = (
     entries: Array<{ key: string; at: number; size: number }>,

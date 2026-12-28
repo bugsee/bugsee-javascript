@@ -16,7 +16,9 @@
 //    (the base then sits just before the end, where the position reaches it), never below the event written before it, so the
 //    stream stays in order. The core one-shot `fileEncoders` entry has no plan, so only this streaming encoder (the one the
 //    browser registers) can do it.
+
 import type { ExportPlan, FileStreamEncoder, StreamEncoderSession } from '@bugsee/core';
+import { JSONStringify } from '@bugsee/util';
 import { Gzip, strToU8 } from 'fflate';
 import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
@@ -207,7 +209,7 @@ function beginSession(plan: ExportPlan, worker: GzipWorker | undefined): StreamE
         timestamp: floor > lastTimestamp ? floor : lastTimestamp,
       };
     }
-    const out = JSON.stringify(written) ?? 'null';
+    const out = JSONStringify(written) ?? 'null';
     const kept = (written as { timestamp?: unknown } | null)?.timestamp;
     if (typeof kept === 'number' && kept > lastTimestamp) {
       lastTimestamp = kept; // after the stringify: an event that cannot be serialized leaves no trace
