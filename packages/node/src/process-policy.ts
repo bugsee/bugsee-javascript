@@ -13,7 +13,7 @@
 // what would have happened without it.
 import { describeThrown, isErrorLike, stackOf } from '@bugsee/core';
 
-import { ObjectHasOwn } from '@bugsee/util';
+import { NumberParseInt, ObjectHasOwn } from '@bugsee/util';
 
 /**
  * The process listeners Bugsee itself installed.
@@ -279,7 +279,7 @@ export interface RejectionRuntime {
   execArgv?: readonly string[];
   env?: Record<string, string | undefined>;
   versions?: Record<string, string | undefined>;
-  /** Electron's process kind: `browser` is the main process. */
+  /** Electron's process kind: `browser` is the main process, `utility` a utility process. */
   type?: string;
 }
 
@@ -291,8 +291,17 @@ const isElectronMain = (source: RejectionRuntime): boolean =>
  * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
  * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`); the command line wins. Bun reads only its
  * argv. Either takes `=value` or the value as the next argument, and Node also takes underscores in the name (Bun does not).
+ *
+ * An Electron utility process reads neither (measured, Electron 30 to 45). Since Electron 37 it sets `warn-with-error-code` itself,
+ * natively, after Node has read its flags (electron/electron c0e180758b, `shell/services/node/node_service.cc`). Nothing in
+ * JavaScript shows that, so it goes by the version, and a future Electron could change it. A version that cannot be read counts as
+ * a new one: better not to end a process we are not sure about.
  */
 function rejectionFlag(source: RejectionRuntime): string | undefined {
+  if (source.type === 'utility') {
+    const major = NumberParseInt(source.versions?.electron ?? '', 10);
+    return major < 37 ? undefined : 'warn-with-error-code';
+  }
   const bun = source.versions?.bun !== undefined;
   const fromEnv = bun ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
   const flags = [...fromEnv, ...(source.execArgv ?? [])];
@@ -315,7 +324,7 @@ function rejectionFlag(source: RejectionRuntime): string | undefined {
  * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
  * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
  * would have kept running — the exact inversion of the bug `preserve` exists to prevent. An Electron main process
- * keeps running by default.
+ * keeps running by default, and so does a utility process since Electron 37.
  */
 export function nodeTerminatesOnRejection(source: RejectionRuntime): boolean {
   if (isElectronMain(source)) {

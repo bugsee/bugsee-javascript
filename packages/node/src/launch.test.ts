@@ -1729,6 +1729,33 @@ describe('launch', () => {
       ]);
     });
 
+    it('neither ends an Electron 37 utility process on a rejection nor hands it to the uncaughtException listener (#1013)', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { type: 'utility', versions: { electron: '37.0.0' } });
+      const host = vi.fn();
+      start(fp);
+      fp.proc.on('uncaughtException', host);
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBe(1);
+      expect(fp.exit).not.toHaveBeenCalled();
+      expect(fp.deferred).toHaveLength(0);
+      expect(host).not.toHaveBeenCalled();
+    });
+
+    it('hands a rejection to the listener in an Electron 36 utility process, whatever its flag says (#1013)', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { type: 'utility', versions: { electron: '36.9.5' } });
+      argv(fp, 'warn');
+      const host = vi.fn();
+      start(fp);
+      fp.proc.on('uncaughtException', host);
+      const reason = new Error('rejected');
+      fp.fire('unhandledRejection', reason);
+      fp.deferred[0]?.();
+      expect(host.mock.calls).toEqual([[reason, 'unhandledRejection']]);
+    });
+
     it('leaves exit code 1 without exiting in an Electron main process, which survives a rejection', async () => {
       const fp = fakeProcess();
       Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } });

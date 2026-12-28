@@ -9,6 +9,7 @@ import {
   printFatal,
   recordForeignListeners,
   rejectionAsRaised,
+  rejectionIsStrict,
   rejectionRaisesUncaught,
   rejectionSetsExitCode,
   releaseSignalToDefault,
@@ -235,9 +236,52 @@ describe('the runtime decides what a rejection does', () => {
 
   it('an Electron binary that is not the main process follows Node', () => {
     expect(nodeTerminatesOnRejection({ versions: electron })).toBe(true);
-    expect(nodeTerminatesOnRejection({ type: 'utility', versions: electron })).toBe(true);
     expect(nodeTerminatesOnRejection({ type: 'browser', versions: {} })).toBe(true);
     expect(nodeTerminatesOnRejection({ type: 'browser' })).toBe(true);
+  });
+
+  // #1013. A utility process never reads the flag; since Electron 37 its mode is set natively to `warn-with-error-code`.
+  describe('an Electron utility process', () => {
+    const utility = (version: string | undefined, over: object = {}) => ({
+      type: 'utility',
+      versions: version === undefined ? {} : { electron: version },
+      ...over,
+    });
+    const modes = ['warn', 'none', 'throw', 'strict', 'warn-with-error-code'];
+    const flagged = modes.flatMap(
+      (mode): Array<[string, object]> => [
+        [`${mode} on the command line`, { execArgv: [`--unhandled-rejections=${mode}`] }],
+        [`${mode} in NODE_OPTIONS`, { env: { NODE_OPTIONS: `--unhandled-rejections=${mode}` } }],
+      ],
+    );
+    const all: Array<[string, object]> = [['no flag', {}], ...flagged];
+
+    it.each(all)('survives a rejection since Electron 37, leaving exit code 1: %s', (_l, over) => {
+      const source = utility('37.0.0', over);
+      expect(nodeTerminatesOnRejection(source)).toBe(false);
+      expect(rejectionSetsExitCode(source)).toBe(true);
+      expect(rejectionRaisesUncaught(source)).toBe(false);
+      expect(rejectionIsStrict(source)).toBe(false);
+    });
+
+    it.each(all)('ends on one before Electron 37, as Node does by default: %s', (_l, over) => {
+      const source = utility('36.9.5', over);
+      expect(nodeTerminatesOnRejection(source)).toBe(true);
+      expect(rejectionSetsExitCode(source)).toBe(false);
+      expect(rejectionRaisesUncaught(source)).toBe(true);
+      expect(rejectionIsStrict(source)).toBe(false);
+    });
+
+    it.each([
+      ['a later major', '45.5.0', false],
+      ['a prerelease of 37', '37.0.0-beta.1', false],
+      ['a prerelease of 36', '36.0.0-alpha.1', true],
+      ['an unreadable version', 'nightly', false],
+      ['an empty version', '', false],
+      ['no version', undefined, false],
+    ])('takes the side of its major: %s', (_l, version, ends) => {
+      expect(nodeTerminatesOnRejection(utility(version))).toBe(ends);
+    });
   });
 
   it('Bun does not read the flag from NODE_OPTIONS, only from its own argv', () => {
