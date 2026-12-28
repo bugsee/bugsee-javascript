@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -1526,6 +1527,16 @@ describe('recoverInstances with bundlesOnly', () => {
     expect(summaries).toEqual(['staged']);
     expect(markersOf(dataDir, '2-0-dead').map((m) => m.request.id)).toEqual(['inc-2']);
     expect(existsSync(join(dataDir, '2-0-dead', 'capture'))).toBe(true);
+  });
+
+  it('says so when it finds a crashpad marker it cannot read', async () => {
+    const dataDir = mkDir();
+    seedCrashpadMarker(dataDir, '2-0-dead', 7, 'sess');
+    const incidents = join(dataDir, '2-0-dead', 'incidents');
+    for (const name of readdirSync(incidents)) writeFileSync(join(incidents, name), '{torn');
+    const onError = vi.fn();
+    await run(dataDir, { onError });
+    expect(onError).toHaveBeenCalled();
   });
 
   it('leaves native dumps alone, and keeps the subtree that has a crashpad marker', async () => {

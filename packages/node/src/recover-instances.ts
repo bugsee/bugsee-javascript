@@ -199,7 +199,11 @@ async function finishSubtree(
     if (ownQueueSkip !== undefined && ownQueueSkip.size > 0 && !isCleanlyStopped(sub)) {
       signalCrashEvidence(); // an injected queue holds this sibling's incident: taken now
     }
-    if (bundleStore.list().length === 0 && markers.list().length === 0 && !hasCrashpadMarker(sub)) {
+    if (
+      bundleStore.list().length === 0 &&
+      markers.list().length === 0 &&
+      !hasCrashpadMarker(sub, onError)
+    ) {
       remove(sub);
     }
     return;
@@ -284,7 +288,11 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       onError(error);
     }
   };
-  /** The dead siblings this launch owns for the duration of the scan. */
+  /**
+   * The dead siblings this launch owns for the duration of the scan. A bundles-only scan owns those it will take nothing from too,
+   * until its uploads settle: a staged bundle in one subtree can cover a marker in another, so a launch that rebuilds incidents
+   * waits for its next run for them.
+   */
   const claimed: Array<{ sub: string; markers: ReportMarkerStore }> = [];
   for (const id of entries) {
     if (id === options.ownInstanceId || !INSTANCE_DIR.test(id)) {
@@ -317,7 +325,6 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       ) {
         continue;
       }
-      const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
       // Claim it. Without this, two launches starting together both recover the same dead sibling
       // and both upload every bundle in it. A claim held by another LIVE launch means "leave it alone".
       if (
@@ -332,6 +339,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       ) {
         continue;
       }
+      const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
       claimed.push({ sub, markers });
       // Taken BEFORE delivery, which retires what it delivers.
       // A bundles-only launch announces only what it takes: a marker it leaves would be announced again by every launch after it.
