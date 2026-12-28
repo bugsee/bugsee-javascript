@@ -80,10 +80,5 @@ export default defineConfig([
   iifeConfig('bugsee-webview', 'src/iife.ts', 'BugseeWebView'),
   iifeConfig('bugsee-webview-frame', 'src/iife-frame.ts', 'BugseeWebViewFrame'),
   // The same global: a host that takes no capture in frames swaps the file and calls the same `launch` (#927).
-  iifeConfig(
-    'bugsee-webview-frame-mask',
-    'src/iife-frame-mask.ts',
-    'BugseeWebViewFrame',
-    true,
-  ),
+  iifeConfig('bugsee-webview-frame-mask', 'src/iife-frame-mask.ts', 'BugseeWebViewFrame', true),
 ]);
