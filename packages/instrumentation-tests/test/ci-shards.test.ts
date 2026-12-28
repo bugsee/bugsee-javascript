@@ -193,11 +193,19 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     );
     expect(build, 'the dependencies are not built').toBeGreaterThanOrEqual(0);
     expect(suite, 'the suite is not run after them').toBeGreaterThan(build);
-    // `--only` also drops anything else `test:e2e` depends on: it must depend on the builds alone
-    const turbo = JSON.parse(read('turbo.json')) as {
-      tasks: Record<string, { dependsOn?: string[] }>;
-    };
+    // `--only` also drops anything else `test:e2e` depends on: it must depend on the builds alone, in the root turbo.json and in
+    // every package's (a package's own `dependsOn` would override the root's)
+    type Turbo = { tasks: Record<string, { dependsOn?: string[] } | undefined> };
+    const turbo = JSON.parse(read('turbo.json')) as Turbo;
     expect(turbo.tasks['test:e2e']?.dependsOn).toEqual(['^build']);
+    for (const { dir } of workspace().values()) {
+      if (!existsSync(join(root, dir, 'turbo.json'))) continue;
+      // turbo.json allows comments (here: whole lines only)
+      const own = JSON.parse(read(`${dir}/turbo.json`).replace(/^\s*\/\/.*$/gm, '')) as Turbo;
+      for (const task of ['test:e2e', 'build']) {
+        expect(own.tasks[task]?.dependsOn, `${dir}: ${task}.dependsOn`).toBeUndefined();
+      }
+    }
     const ws = workspace();
     const shards = job.strategy?.matrix.include ?? [];
     expect(new Set(shards.map((s) => s.shard)).size).toBe(shards.length);
@@ -295,10 +303,35 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     });
     expect(cancel.on).toEqual({ pull_request: { types: ['closed'] } });
     expect(cancel.permissions).toEqual({});
-    // nothing of the pull request is checked out or run
-    expect(Object.values(cancel.jobs).flatMap((j) => j.steps)).toEqual([
-      expect.not.objectContaining({ uses: expect.anything() }),
-    ]);
+    // nothing of the pull request is checked out or run, and no job widens the permissions: the whole job table, as written
+    expect(cancel.jobs).toEqual({
+      cancel: {
+        name: expect.any(String),
+        'runs-on': 'ubuntu-latest',
+        'timeout-minutes': 5,
+        steps: [{ name: expect.any(String), run: 'true' }],
+      },
+    });
+  });
+
+  // The e2e shards reuse cached builds (#976), so a file that shapes a build but is in no build's hash would leave a stale dist
+  // under test. A package's own files are hashed; one it imports from the repository's root must be a global dependency.
+  it('every root file a build config imports is in turbo`s global dependencies', () => {
+    const global = (JSON.parse(read('turbo.json')) as { globalDependencies: string[] })
+      .globalDependencies;
+    const imported = new Set<string>();
+    for (const { dir } of workspace().values()) {
+      for (const file of readdirSync(join(root, dir))) {
+        if (!/\.config\.(ts|mts|js|mjs|cjs)$/.test(file) || file.startsWith('vitest')) continue;
+        for (const m of read(`${dir}/${file}`).matchAll(/from\s+'\.\.\/\.\.\/([^']+)'/g)) {
+          const target = m[1] as string;
+          if (target.startsWith('packages/')) continue;
+          imported.add(existsSync(join(root, target)) ? target : `${target}.ts`);
+        }
+      }
+    }
+    expect([...imported], 'the scan reads nothing').toContain('tsup.config.base.ts');
+    for (const file of imported) expect(global, `${file} is not hashed`).toContain(file);
   });
 
   it('the aggregators keep the required names and need every other job', () => {
