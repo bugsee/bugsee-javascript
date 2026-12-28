@@ -165,6 +165,7 @@ describe('CI ↔ pr-metrics artifact contract', () => {
   it("the uploads never become a gate: they are not part of an aggregator's `needs` and add no job", () => {
     expect(Object.keys(ci.jobs).sort()).toEqual(
       [
+        'build',
         'check',
         'coverage',
         'e2e',
