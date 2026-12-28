@@ -324,7 +324,8 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
 
   readonly #handsToHost: () => boolean;
   // Filed, and waiting for the hand-over: only then is it what the process may die of.
-  readonly #awaiting = new Map<unknown, ExitCandidate | undefined>();
+  // Per reason, in the order detected (which is the order handed over): equal reasons are reported one by one.
+  readonly #awaiting = new Map<unknown, Array<ExitCandidate | undefined>>();
 
   constructor(
     proc: ProcessEvents,
@@ -371,13 +372,18 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
     };
     const request = this.createErrorReport(init);
     this.submit(request);
-    if (handsToHost) this.#awaiting.set(thrown, this.candidate(request, init, at));
+    if (handsToHost) {
+      const queue = this.#awaiting.get(thrown) ?? [];
+      queue.push(this.candidate(request, init, at));
+      this.#awaiting.set(thrown, queue);
+    }
   }
 
   /** `reason` is being handed to the host's `uncaughtException` handling now: if that ends the process, it is the crash. */
   delivered(reason: unknown): void {
-    this.remember(this.#awaiting.get(reason));
-    this.#awaiting.delete(reason);
+    const queue = this.#awaiting.get(reason);
+    this.remember(queue?.shift());
+    if (queue?.length === 0) this.#awaiting.delete(reason);
   }
 
   protected override onStop(): void {

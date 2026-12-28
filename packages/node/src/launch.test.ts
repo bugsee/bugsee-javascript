@@ -1631,6 +1631,28 @@ describe('launch', () => {
       ]);
     });
 
+    // Node tells every rejection listener before the first hand-over: equal reasons must each keep their own report.
+    it.each([
+      ['a string', 'the same reason', ['crash/unhandledrejection', 'error/unhandledrejection']],
+      // one object is one report (the second is not reported again), and that one becomes the crash
+      ['one Error object', new Error('shared'), ['crash/unhandledrejection']],
+    ])('still files the crash on the second of two rejections with the same reason: %s', async (_l, reason, expected) => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      let delivered = 0;
+      fp.proc.on('uncaughtException', () => {
+        delivered += 1;
+        if (delivered === 2) fp.fire('exit', 1);
+      });
+      fp.fire('unhandledRejection', reason);
+      fp.fire('unhandledRejection', reason);
+      fp.deferred[0]?.();
+      fp.deferred[1]?.();
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual(expected);
+    });
+
     it('upgrades only the newest event: a survived rejection stays an error when a later exception is fatal', async () => {
       const fp = fakeProcess();
       const transport = uploadTransport();
