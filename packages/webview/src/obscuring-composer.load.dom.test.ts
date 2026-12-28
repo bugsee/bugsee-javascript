@@ -57,10 +57,12 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
 const start = (
   onCompose?: (areas: Array<{ type: string }>) => void,
   shadow?: ReturnType<typeof createShadowTracker>,
+  onError?: (error: unknown) => void,
 ) => {
   const c = createObscuringComposer({
     ...(onCompose === undefined ? {} : { onCompose }),
     ...(shadow === undefined ? {} : { shadow }),
+    ...(onError === undefined ? {} : { onError }),
     document: document as never,
     window: window as never,
     isTopFrame: true,
@@ -277,5 +279,47 @@ describe('a shadow root found after start', () => {
     await tick();
     shadow.discover({ shadowRoot: { querySelectorAll: () => [] } });
     expect(fire(image)).toBe(0);
+  });
+
+  it('that the page made unreadable keeps the handler from throwing, and reconciles', async () => {
+    const shadow = createShadowTracker({ proto: {} });
+    const onError = vi.fn();
+    const uncaught = vi.fn((event: Event) => event.preventDefault());
+    start(undefined, shadow, onError);
+    const host = add('div');
+    const image = add('img');
+    await tick();
+    const root = host.attachShadow({ mode: 'open' });
+    const real = root.addEventListener;
+    let fails: 'never' | 'once' | 'always' = 'never';
+    Object.defineProperty(root, 'addEventListener', {
+      get: () => {
+        if (fails === 'never') return real;
+        if (fails === 'once') fails = 'never';
+        throw new Error('hostile');
+      },
+    });
+    window.addEventListener('error', uncaught);
+    shadow.discover(host);
+    fails = 'once'; // the check meets it, the reconcile after it does not
+    expect(fire(image)).toBe(1);
+
+    const other = document.body.appendChild(document.createElement('div')).attachShadow({
+      mode: 'open',
+    });
+    Object.defineProperty(other, 'addEventListener', {
+      get: () => {
+        throw new Error('hostile');
+      },
+    });
+    shadow.discover(other.host);
+    fire(image);
+    const reports = onError.mock.calls.length;
+    expect(reports).toBeGreaterThan(0);
+    fire(image);
+    fire(image);
+    expect(onError).toHaveBeenCalledTimes(reports); // one report per episode, however many loads
+    window.removeEventListener('error', uncaught);
+    expect(uncaught).not.toHaveBeenCalled();
   });
 });

@@ -1767,12 +1767,16 @@ export function createObscuringComposer(opts: {
       }
     }
     // a root no `load` listener is on yet: a look that found it (a resize, a font) asked for no reconcile (the list, no query)
-    const roots = shadow.roots() as unknown as Array<{ addEventListener?: unknown }>;
-    for (let i = 0; i < roots.length; i += 1) {
-      const root = roots[i] as { addEventListener?: unknown };
-      if (root.addEventListener !== undefined && !hookedRoots.has(root)) {
-        return true;
+    try {
+      const roots = shadow.roots() as unknown as Array<{ addEventListener?: unknown }>;
+      for (let i = 0; i < roots.length; i += 1) {
+        const root = roots[i] as { addEventListener?: unknown };
+        if (root.addEventListener !== undefined && !hookedRoots.has(root)) {
+          return true;
+        }
       }
+    } catch {
+      return true; // a root that cannot be read: the reconcile meets it, fails closed and reports
     }
     return attachFailed;
   };
