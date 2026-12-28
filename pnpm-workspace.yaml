@@ -50,8 +50,7 @@ overrides:
   browserslist@4: ^4.28.7
   # GHSA-q2hr-2g5m-vwhr et al. (via minimatch 10, @stryker-mutator/core); drop when minimatch requires >=5.0.12.
   brace-expansion@5: ^5.0.12
-  # css-what DoS / selector-injection advisories (via css-select 4/6 <- renderkid, svgo); drop when css-select requires >=8.1.0.
-  css-what@6: ^8.1.0
+  # css-what DoS / selector-injection advisories (svgo declares ^7); drop when svgo requires css-what >=8.1.0.
   css-what@7: ^8.1.0
   # GHSA-j22f-vq7h-c4qm et al. (via svelte 5); drop when svelte requires >=5.9.3.
   devalue@5: ^5.9.3
