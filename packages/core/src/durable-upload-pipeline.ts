@@ -573,8 +573,8 @@ export function createDurableUploadPipeline(
       try {
         const written =
           shared !== undefined
-            ? stageStreamed(id, bundle, shared, firstSeenMs) // durable BEFORE the attempt is confirmed
-            : store.put(id, serializeBundle(bundle, firstSeenMs)); // durable BEFORE the attempt
+            ? stageStreamed(id, bundle, shared, firstSeenMs) // still writing when the attempt starts, see below
+            : store.put(id, serializeBundle(bundle, firstSeenMs)); // an asynchronous store may still be writing when the attempt starts
         // `Promise.resolve` normalizes a hand-rolled thenable whose `then` returns something other than
         // a promise — otherwise `staged` lands on neither branch below and a working store is silently
         // reported as unstaged forever.

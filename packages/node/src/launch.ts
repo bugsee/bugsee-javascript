@@ -511,7 +511,7 @@ export interface BugseeLaunchOptions {
    */
   exitOnUncaught?: boolean;
   /**
-   * Durably persist each bundle before upload and re-upload any left behind by a crashed/killed run
+   * Durably persist each bundle as it is submitted for upload (the upload does not wait for the write) and re-upload any left behind by a crashed/killed run
    * on the next launch (guaranteed crash delivery). Requires a persistent location (dataDir or an
    * injected bundleStore); a no-op for an in-memory store. Default true.
    */
@@ -911,7 +911,7 @@ function buildLaunch(
     }
   }
 
-  // Durable bundle queue (guaranteed crash delivery): persist each bundle before upload and re-upload
+  // Durable bundle queue (guaranteed crash delivery): persist each bundle alongside its upload and re-upload
   // any left behind by a crashed/killed run. Needs a stable on-disk location — the bundleStore
   // override, else <subtree>/pending; with neither (in-memory store) there's nothing durable to do.
   const bundleStore =
@@ -1557,7 +1557,7 @@ function buildLaunch(
     // Crash flush-then-exit: on uncaughtException the detection provider (its listener
     // was registered during launch, so BEFORE this one) submits the crash report; flush() now awaits
     // that in-flight report, so the bundle is delivered before we exit. With the durable queue the
-    // bundle is also persisted pre-upload, so even a hard exit before the upload lands is recovered.
+    // bundle is also staged alongside its upload (the flush waits for that write), and until it lands the report marker covers the incident.
     // Installed only when crash detection is enabled.
     const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
     const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;

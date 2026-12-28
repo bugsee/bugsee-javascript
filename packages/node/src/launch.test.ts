@@ -2548,7 +2548,7 @@ describe('launch', () => {
     );
   });
 
-  it('persists a report bundle before upload and removes it on success (durable queue)', async () => {
+  it('persists a report bundle and removes it on success (durable queue)', async () => {
     const { store, map, puts } = bundleMemStore();
     const transport = uploadTransport();
     const client = launchTracked(
@@ -2557,8 +2557,38 @@ describe('launch', () => {
       baseOptions({ transport, captureStore: memStore(), bundleStore: store, onError: vi.fn() }),
     );
     await client.logException(new Error('boom'));
-    expect(puts).toHaveLength(1); // staged durably before the upload
+    await client.flush(); // the upload does not wait for a streamed staging: flush() does
+    expect(puts).toHaveLength(1); // staged durably
     expect(map.size).toBe(0); // confirmed delivered → durable copy removed
+  });
+
+  it('removes a durable copy whose write lands after the upload settled', async () => {
+    const { store, map, puts } = bundleMemStore();
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowStore: BundleStore = {
+      ...store,
+      async putFrame(id, header, body) {
+        await gate;
+        store.put(id, new Uint8Array([...header, ...(await body.bytes())]));
+      },
+    };
+    const client = launchTracked(
+      'tok',
+      baseOptions({
+        transport: uploadTransport(),
+        captureStore: memStore(),
+        bundleStore: slowStore,
+      }),
+    );
+    await expect(client.logException(new Error('boom'))).resolves.toMatchObject({ ok: true });
+    expect(puts).toHaveLength(0); // delivered while the write is still held back
+    release();
+    await client.flush();
+    expect(puts).toHaveLength(1);
+    expect(map.size).toBe(0); // the late blob has nothing left to retry
   });
 
   it('does not re-upload leftovers (or persist) when recover is false', async () => {
