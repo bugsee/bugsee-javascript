@@ -2166,4 +2166,27 @@ describe('sanitizeBody — batch messages as clients write them', () => {
       '--B\nContent-Type: application/http\n\nPOST /a HTTP/1.1\n\n{"password":"p4ss"}\n--B--\n';
     expect(sanitizeBody(whole, mx)).toBe(whole.replace('p4ss', R));
   });
+
+  it('ends each sniffed part at the delimiter, not at its line break', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"password":"p4ss"}`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(whole.replace('p4ss', R));
+  });
+
+  it('leaves a part that is JSON to the multipart reading, whatever its type says', () => {
+    const whole = part('{\n"password":"p4ss","a":1}');
+    expect(sanitizeBody(whole, mx)).toBe(part(`{"password":"${R}","a":1}`));
+  });
+
+  it('sanitizes the address of any method', () => {
+    const whole = part(`DELETE /a?access_token=p4ss HTTP/1.1${CR}${CR}`);
+    expect(sanitizeBody(whole, mx)).not.toContain('p4ss');
+  });
+
+  it('does not take the closing delimiter into the last sniffed body', () => {
+    const type = 'Content-Type: application/x-www-form-urlencoded';
+    const whole = part(`POST /a HTTP/1.1${CR}${type}${CR}${CR}f=%7B%22password%22%3A%22p4ss%22%7D`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(
+      whole.replace('p4ss', encodeURIComponent(R)),
+    );
+  });
 });

@@ -799,7 +799,7 @@ function redactMessages(
     : body.startsWith('--')
       ? body.slice(0, body.indexOf('\n')).trimEnd()
       : '';
-  if (delimiter.length < 3) {
+  if (!delimiter) {
     return body;
   }
   return body
