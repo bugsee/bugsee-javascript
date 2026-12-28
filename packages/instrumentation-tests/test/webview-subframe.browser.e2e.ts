@@ -286,10 +286,26 @@ describe.each(
             window as unknown as { __bugsee_bridge: { snapshot(): string } }
           ).__bugsee_bridge.snapshot(),
         );
-      await expect.poll(pulled, { timeout: 15_000 }).toContain('"left":60');
+      // Each position is waited for as a PUSH, before anything is pulled. A pull answers the signal that is out, and a change it has
+      // already read may then never be pushed (#962): pulling first would leave it to timing whether the list holds that position.
+      const pushed = (top: number) =>
+        expect
+          .poll(
+            async () => {
+              const sent = await page.evaluate(
+                () => (window as unknown as { __sent: string[] }).__sent,
+              );
+              return JSON.parse(stable(sent).secure.at(-1) ?? '[]') as unknown[];
+            },
+            { timeout: 15_000, message: `no push told native of the field at top ${top}` },
+          )
+          .toContainEqual(expect.objectContaining({ top, left: FIELD.left }));
+      await pushed(FIELD.top);
+      await expect.poll(pulled, { timeout: 15_000 }).toContain('"left":60'); // (and answers the signal that is out)
       await child.evaluate(() => {
         (document.getElementById('pw') as HTMLElement).style.top = '20px';
       });
+      await pushed(FIELD.top + 10);
       await expect.poll(pulled, { timeout: 15_000 }).toContain('"top":100');
       await page.waitForTimeout(500); // let a trailing message arrive
       const read = async (realm: Page | typeof child, name: string): Promise<unknown[]> =>

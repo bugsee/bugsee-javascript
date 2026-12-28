@@ -135,6 +135,7 @@ export function emulateFloor(win: { eval(code: string): unknown }): string[] {
  * it the top frame posts no further `secure` message while one is out (#962). The pull is in a microtask, so that every later change is posted and the
  * posts can be read as the history of the mask. A test that needs native to stay silent sets `window.__noNativePull`. `setContent` runs no init
  * script, so a suite that loads its page with it evaluates this again afterwards.
+ * A new test whose host records posts installs this by default: without it, wait for each push before any pull, or it may never be sent.
  */
 export const NATIVE_PULLS = `if (window === window.top && !window.__nativePulls) (function () {
   window.__nativePulls = true;
