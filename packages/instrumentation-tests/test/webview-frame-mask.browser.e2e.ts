@@ -232,6 +232,10 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
       const { page, child } = await open(PASSWORD);
       try {
         await masked(page).toEqual([area(10, 10)]);
+        await child.evaluate(() => (window as unknown as FrameWindow).__handle.stop());
+        // counting starts only once whatever was posted before stop() has arrived: the frame posts its first set again 100 ms
+        // after launch, at a moment this test does not choose
+        await page.waitForTimeout(300);
         await page.evaluate(() => {
           const w = window as unknown as { __bubbles: number };
           w.__bubbles = 0;
@@ -240,7 +244,6 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
           });
         });
         await child.evaluate(() => {
-          (window as unknown as FrameWindow).__handle.stop();
           (document.getElementById('pw') as HTMLElement).style.top = '50px';
         });
         await page.waitForTimeout(500);
