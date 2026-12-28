@@ -79,7 +79,12 @@ export function createSecureWatch(opts: {
   intersectionObserver?: Ctor | null;
   requestAnimationFrame?: Frame | null;
   cancelAnimationFrame?: Cancel | null;
-}): { sync(seen: ReadonlyMap<El, Rect>): void; hold(): void; stop(): void } {
+}): {
+  /** Answers whether an element is new, or its rect is not the one of the last call. */
+  sync(seen: ReadonlyMap<El, Rect>): boolean;
+  hold(): void;
+  stop(): void;
+} {
   const Io =
     opts.intersectionObserver === undefined
       ? PinnedIntersectionObserver
@@ -296,11 +301,12 @@ export function createSecureWatch(opts: {
     quietly(() => view?.unobserve?.(el));
   };
   return {
-    sync(seen): void {
+    sync(seen): boolean {
       collections++;
       if (!Io || (seen.size === 0 && fields.size === 0)) {
-        return;
+        return false;
       }
+      let changed = false;
       quietly(() => {
         const watched = new MapCtor<El, Rect>();
         // Hidden fields ahead of a visible one must not take every place.
@@ -343,7 +349,7 @@ export function createSecureWatch(opts: {
           } else {
             continue;
           }
-          stale = true;
+          stale = changed = true;
         }
         if (held !== undefined) {
           if (DateNow() < heldUntil) {
@@ -362,6 +368,7 @@ export function createSecureWatch(opts: {
           schedule();
         }
       });
+      return changed;
     },
     // The document is scrolling: each event collects anyway, and observers being rebuilt under it delay the mask (#953).
     hold(): void {

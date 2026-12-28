@@ -1247,23 +1247,20 @@ export function createObscuringComposer(opts: {
       return false;
     }
   };
-  const watchFrames = (): void => {
+  /** Answers whether a watched frame is new, or not where it was at the last call. */
+  const watchFrames = (): boolean => {
     if (stopped || (frameWatch === undefined && seenFrames.size === 0)) {
-      return;
+      return false;
     }
     if (loading()) {
-      return; // the source recomputes on the window's `load`: the watch starts from that post
+      return false; // the source recomputes on the window's `load`: the watch starts from that post
     }
     frameWatch ??= createSecureWatch({
       document,
       busy: () => source.busy(),
-      moved: () => {
-        source.invalidate(); // a pull may have moved this watch on past the change gate, which must not silence the way back
-        source.moved();
-      },
-      // The end of a scroll's hold: a rule may have moved a frame since its last event, and a pull may have shown that to native
-      // only, so it is posted whatever moved.
-      settled: () => source.resend(),
+      moved: () => source.moved(),
+      // The end of a scroll's hold: a rule may have moved a frame since its last event.
+      settled: () => source.refresh(),
       ...(opts.intersectionObserver !== undefined
         ? { intersectionObserver: opts.intersectionObserver }
         : {}),
@@ -1271,7 +1268,7 @@ export function createObscuringComposer(opts: {
         ? { requestAnimationFrame: opts.requestAnimationFrame }
         : {}),
     });
-    frameWatch.sync(seenFrames);
+    return frameWatch.sync(seenFrames);
   };
 
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
@@ -1906,7 +1903,11 @@ export function createObscuringComposer(opts: {
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
         }
-        watchFrames(); // a pull places the frames afresh, and a push may not follow for a while (#962)
+        // a pull places the frames afresh, and a push may not follow for a while (#962). Where it moves the watch on, the change
+        // gate must not go on holding the old place, or the way back would be silent
+        if (watchFrames()) {
+          source.invalidate();
+        }
         return out;
       } catch (error) {
         emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again

@@ -90,6 +90,12 @@ const compose = (extra: Record<string, unknown> = {}) => {
   return { composer, pushed, last: () => pushed.at(-1)?.map((a) => a.top) };
 };
 const settle = () => vi.advanceTimersByTimeAsync(400);
+/** Without it jsdom gets the 1 s poll, which posts a move by itself and hides the watch. */
+class Quiet {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
 
 describe('a frame element moved with no DOM record (#913)', () => {
   it('is not watched when it has nothing secure', async () => {
@@ -372,7 +378,7 @@ describe('a frame element moved with no DOM record (#913)', () => {
     it('watches a frame known only from a pull, and notices a rule that then moves it', async () => {
       const ready = loading();
       const f = sandboxed();
-      const c = compose();
+      const c = compose({ resizeObserver: Quiet });
       await settle();
       ready.mockReturnValue('complete'); // and no event that would recompute
       expect(watched()).toEqual([]);
@@ -387,14 +393,7 @@ describe('a frame element moved with no DOM record (#913)', () => {
 
     it('posts a frame moved back to its posted place, after a pull had shown where it went', async () => {
       const f = sandboxed();
-      // no poll (the fallback without a ResizeObserver), which would post the moves by itself and hide the watch
-      const c = compose({
-        resizeObserver: class {
-          observe(): void {}
-          unobserve(): void {}
-          disconnect(): void {}
-        },
-      });
+      const c = compose({ resizeObserver: Quiet });
       await settle();
       document.body.appendChild(document.createElement('p')); // a record: the change gate remembers 50
       await settle();
@@ -407,6 +406,35 @@ describe('a frame element moved with no DOM record (#913)', () => {
       await settle();
       expect(c.pushed).toHaveLength(posts + 1);
       expect(c.last()).toEqual([50]);
+    });
+
+    it('posts it also where a sample was pending when it moved back', async () => {
+      const f = sandboxed();
+      const c = compose({ resizeObserver: Quiet });
+      await settle();
+      document.body.appendChild(document.createElement('p'));
+      await settle();
+      f.at.top = 200;
+      c.composer.snapshot();
+      await settle();
+      f.at.top = 50;
+      f.el.dispatchEvent(new Event('transitionrun', { bubbles: true })); // the watch stays silent: the sample posts
+      moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(c.last()).toEqual([50]);
+    });
+
+    it('a pull that finds every frame where it was leaves the change gate alone', async () => {
+      sandboxed();
+      const c = compose({ resizeObserver: Quiet });
+      await settle();
+      document.body.appendChild(document.createElement('p'));
+      await settle();
+      const posts = c.pushed.length;
+      c.composer.snapshot();
+      document.body.appendChild(document.createElement('p'));
+      await settle();
+      expect(c.pushed).toHaveLength(posts);
     });
 
     it('a pull after stop() creates no observer', async () => {

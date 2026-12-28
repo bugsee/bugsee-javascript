@@ -343,8 +343,8 @@ same-origin srcdoc frame):
    at most every 100 ms; a signal arriving while the sampler is pending is dropped before anything is read. A pull (`snapshot()`) does not
    re-arm: it tells the pushed side nothing. A rule that moves an `<iframe>` is seen only by its parent: the composer runs a second watch over the frame elements its last
    `compose()` masked (reported secure areas, or whole and not still loading), with the rects that compose read, from the page's
-   `load` on. It is held with the field watch while this document scrolls (#953), and the composer posts when the hold ends, whatever
-   moved (the same set twice where a field moved as well): a pull may have shown a move to native only. That post arms no sample. A pull follows the frames as an emit does, so the post of this watch passes the change gate: the pull does not move the gate with it. A frame partly in view gets a second observer, as a field does.
+   `load` on. It is held with the field watch while this document scrolls (#953), and the composer posts what moved when the hold ends
+   (the same set twice where a field moved as well), arming no sample. A pull follows the frames as an emit does; where that moves the watch on, it also clears the change gate, so that the way back is posted. A frame partly in view gets a second observer, as a field does.
    Open: a frame still loading; in Chromium mobile, a page made wider
    only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
    place until the 100 ms sample (83-91 ms measured on the pushed rects, 40-43 ms without the watch). Carrying the left rect in the push
