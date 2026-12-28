@@ -3,6 +3,7 @@ import {
   MathMax,
   MathMin,
   ObjectGetOwnPropertyDescriptor,
+  ReflectApply,
   startQuietTimer,
 } from '@bugsee/util';
 import {
@@ -132,7 +133,7 @@ const nativeListLength: ((this: unknown) => unknown) | undefined = (() => {
 export const listLength = (list: ArrayLike<unknown>): number => {
   if (nativeListLength !== undefined) {
     try {
-      return nativeListLength.call(list) as number;
+      return ReflectApply(nativeListLength, list, []) as number;
     } catch {
       // not a NodeList (an array, a fake)
     }
@@ -161,13 +162,15 @@ const lightInputsIn = (node: unknown): unknown[] => {
   const found = isInput(node) ? [node] : [];
   if (nativeQuery !== undefined && isElementNode(node)) {
     try {
-      return appendListed(found, nativeQuery.call(node, 'input'));
+      return appendListed(found, ReflectApply(nativeQuery, node, ['input']));
     } catch {
       // not an Element (a text node, a fragment) or revoked: the node's own method, below
     }
   }
   const query = (node as NodeLike).querySelectorAll;
-  return typeof query === 'function' ? appendListed(found, query.call(node, 'input')) : found;
+  return typeof query === 'function'
+    ? appendListed(found, ReflectApply(query, node, ['input']))
+    : found;
 };
 
 /** Most elements INSPECTED for open shadow roots in one `inputsIn` (the `*` query still lists the subtree once): a removed page root costs this many reads and no more. */

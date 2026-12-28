@@ -3334,13 +3334,64 @@ describe('lists are read by index and platform length, not by their iterator', (
     };
     const parent = div();
     const next = input({ type: 'text' });
-    fresh.latchSensitiveReplacements([removal(parent, secret()), addition(parent, listing(div(next)))]);
+    fresh.latchSensitiveReplacements([
+      removal(parent, secret()),
+      addition(parent, listing(div(next))),
+    ]);
     expect(sensitive.isSensitiveInput(next)).toBe(true);
     const root = listing(div());
     const host = div();
     host.shadowRoot = root;
     expect(fresh.openShadowRootsIn(listing(div(host)))).toEqual([root]);
     fresh.useReplacementClock(undefined);
+  });
+
+  // `.call` is the page's to replace; a length of 0 from it would hide a field without a throw
+  const withNoCall = <T>(run: () => T): T => {
+    const call = Function.prototype.call;
+    try {
+      Function.prototype.call = () => 0;
+      return run();
+    } finally {
+      Function.prototype.call = call;
+    }
+  };
+
+  it('counts a platform list and queries an element though Function.prototype.call was replaced', async () => {
+    class NodeList {
+      readonly [index: number]: unknown;
+      get length(): number {
+        if (!(this instanceof NodeList)) throw new TypeError('Illegal invocation');
+        return 2;
+      }
+    }
+    const next = input({ type: 'text' });
+    class Element {
+      querySelectorAll(selector: string): unknown[] {
+        return selector === 'input' ? [next] : [];
+      }
+    }
+    vi.stubGlobal('Element', Element);
+    const fresh = await withNodeList(NodeList);
+    const sensitive = await import('./sensitive-input');
+    const list = new NodeList();
+    expect(withNoCall(() => fresh.listLength(list))).toBe(2);
+    // the element's own listing answers nothing: only the platform's query finds the field
+    const parent = div();
+    const wrapper = { ...div(), querySelectorAll: () => [] };
+    withNoCall(() =>
+      fresh.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+    );
+    expect(sensitive.isSensitiveInput(next)).toBe(true);
+  });
+
+  it('reads a node’s own listing though Function.prototype.call was replaced', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    withNoCall(() =>
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, div(next))]),
+    );
+    expect(isSensitiveInput(next)).toBe(true);
   });
 
   it('counts by the own length where there is no platform list, or reading it fails', async () => {
