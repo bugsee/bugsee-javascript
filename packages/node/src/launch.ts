@@ -1557,7 +1557,7 @@ function buildLaunch(
     // Crash flush-then-exit: on uncaughtException the detection provider (its listener
     // was registered during launch, so BEFORE this one) submits the crash report; flush() now awaits
     // that in-flight report, so the bundle is delivered before we exit. With the durable queue the
-    // bundle is also staged alongside its upload (the flush waits for that write), and until it lands the report marker covers the incident.
+    // bundle is also staged alongside its upload (the flush waits for that write), and until it lands the report marker covers the incident (with disk capture only: in-memory capture writes no marker).
     // Installed only when crash detection is enabled.
     const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
     const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;

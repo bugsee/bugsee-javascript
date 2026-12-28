@@ -12,11 +12,11 @@ import {
 } from './transport';
 import { QUEUE_OVERFLOW_CODE } from './upload-pipeline';
 
-// Durable bundle queue (/ crash recovery). A report bundle is written to durable storage
-// BEFORE its upload is attempted and removed only once the upload is confirmed; any bundle still on
-// disk at the next launch (the process crashed/was killed mid-upload, or the upload kept failing) is
-// re-uploaded via recover(). This is what guarantees a crash bundle survives a hard exit — the
-// flush-then-exit best-effort delivery alone can lose it if the process dies before the upload lands.
+// Durable bundle queue (/ crash recovery). A report bundle is staged to durable storage as it is handed to the
+// upload, and removed only once the upload is confirmed; any bundle still on disk at the next launch (the process
+// crashed/was killed mid-upload, or the upload kept failing) is re-uploaded via recover(). The upload does not wait
+// for the write: until a streamed or asynchronous write lands, the bundle is only in memory (flush() waits for it;
+// a report marker, where the platform keeps one, covers the incident meanwhile).
 // The pipeline LOGIC is platform-agnostic over a BundleStore blob adapter; the storage (node:fs,
 // IndexedDB, …) is the platform's. Wrap a real UploadPipeline; it is itself an UploadPipeline.
 
