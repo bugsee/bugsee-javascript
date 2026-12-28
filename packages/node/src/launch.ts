@@ -1614,8 +1614,8 @@ function buildLaunch(
     const bugseeIsSoleHandler = (event: string): boolean =>
       foreignListenersBeforeEmit(proc, event) === 0;
 
-    // Set when the SDK sets the exit code 1 itself (a fatal event it then flushes before exiting, or `warn-with-error-code`): an exit
-    // with 1 is then not a host listener's doing, and its flush window may have timed out with an earlier surviving report still unread.
+    // Set when the SDK ends the process with 1 itself (a fatal event it flushes before exiting): an exit with 1 is then not a host
+    // listener's doing, and its flush window may have timed out with an earlier surviving report still unread.
     let sdkSetExitCode = false;
     const restoreExitCode = markOwnHandler((): void => {
       proc.exitCode = 1;
@@ -1691,8 +1691,10 @@ function buildLaunch(
               // A handler that throws is fatal to the runtime, with exit code 7.
               printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
               // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
-              if (proc.reallyExit !== undefined && !isBun) proc.reallyExit(7);
-              else proc.exit(7);
+              if (proc.reallyExit !== undefined && !isBun) {
+                flushBuffers(); // the SDK's own `exit` flush is not run either
+                proc.reallyExit(7);
+              } else proc.exit(7);
             }
           };
           // Bun runs nothing scheduled here once its loop has drained. Node: on the next tick, after the report is filed.
@@ -1704,8 +1706,8 @@ function buildLaunch(
       printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
       // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
       // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
+      // The process lives on, so this is not an exit of the SDK's: `sdkSetExitCode` stays off.
       if (rejectionSetsExitCode(proc as RejectionRuntime)) {
-        sdkSetExitCode = true;
         proc.exitCode = 1;
       }
       if (rejectionMode !== 'preserve' || !nodeTerminatesOnRejection(proc as RejectionRuntime)) {

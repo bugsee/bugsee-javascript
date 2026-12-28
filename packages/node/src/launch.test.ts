@@ -1393,15 +1393,24 @@ describe('launch', () => {
         ['Bun, which does', { versions: { bun: '1.5.0' } }, false],
       ])('ends on a throwing listener as the runtime does: %s', async (_label, over, silently) => {
         const fp = fakeProcess();
+        const dir = mkdtempSync(join(tmpdir(), 'bugsee-rethrow-'));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
         const reallyExit = vi.fn();
         Object.assign(fp.proc, { reallyExit, ...over });
         if (!silently) argv(fp, 'throw');
-        start(fp);
+        const client = launchTracked('tok', baseOptions({ process: fp.proc, dataDir: dir }));
         hostListens(fp, () => {
           throw new Error('the handler failed');
         });
         fp.fire('unhandledRejection', new Error('rejected'));
+        const order: string[] = [];
+        const cs = client.getService(ChunkStorageToken) as { flushSync: () => void };
+        cs.flushSync = () => order.push('flushed');
+        reallyExit.mockImplementation(() => order.push('left'));
+        order.length = 0; // only what happens from the handler on
         fp.deferred[0]?.();
+        // with no `exit` event on that way out, the SDK writes its buffers itself first
+        expect(order).toEqual(silently ? ['flushed', 'left'] : []);
         expect(reallyExit.mock.calls).toEqual(silently ? [[7]] : []);
         expect(fp.exit.mock.calls).toEqual(silently ? [] : [[7]]);
       });
@@ -1557,21 +1566,31 @@ describe('launch', () => {
       await waitForExit(fp.exit);
     });
 
+    // A code set on a rejection the process survived is not an exit of the SDK's: what ends the process later is the host's doing.
     it.each([
-      [2, 'error/uncaught becomes the crash it was', ['crash/uncaught']],
-      [1, 'is read as the SDK\u2019s own code', ['error/uncaught']],
-    ])('after a rejection set the code, a host exit with %s: %s', async (code, _what, expected) => {
+      [
+        'warn-with-error-code',
+        (fp: ReturnType<typeof fakeProcess>) => argv(fp, 'warn-with-error-code'),
+      ],
+      [
+        'an Electron main process',
+        (fp: ReturnType<typeof fakeProcess>) =>
+          Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } }),
+      ],
+    ])('still files the crash when the host ends the process after a survived rejection: %s', async (_label, set) => {
       const fp = fakeProcess();
-      argv(fp, 'warn-with-error-code');
+      set(fp);
       const transport = uploadTransport();
       const client = start(fp, { transport });
       fp.fire('unhandledRejection', new Error('survived, sets the code'));
       await client.flush();
       fp.addHostListener('uncaughtException');
       fp.fire('uncaughtException', new Error('then the host ends the process'));
-      fp.fire('exit', code);
+      fp.fire('exit', 1);
       await client.flush();
-      expect(issueTypes(transport).filter((t) => String(t).endsWith('uncaught'))).toEqual(expected);
+      expect(issueTypes(transport).filter((t) => String(t).endsWith('uncaught'))).toEqual([
+        'crash/uncaught',
+      ]);
     });
 
     it('leaves exit code 1 without exiting in an Electron main process, which survives a rejection', async () => {
