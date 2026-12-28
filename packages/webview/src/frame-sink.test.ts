@@ -411,6 +411,34 @@ describe('createFrameSink: the object is taken away or never comes', () => {
     expect(got).toEqual(['2', '3']);
   });
 
+  it('a row posted from inside onError, during a look-up of the round, starts no second chain', () => {
+    vi.useFakeTimers({ now: 0 });
+    const got: string[] = [];
+    let reads = 0;
+    let object: unknown;
+    const g = {
+      setTimeout: (f: () => void, m: number) => setTimeout(f, m),
+      get BugseeFrame() {
+        // The third look-up is the first one a retry tick makes (after construction and the first post).
+        if (++reads === 3) throw new Error('hostile getter');
+        return object;
+      },
+    };
+    const sink = createFrameSink({
+      global: g,
+      transport: 'android',
+      onError: () => sink.post('2'),
+    });
+    sink.post('1');
+    vi.advanceTimersByTime(4500);
+    expect(reads).toBeGreaterThan(3);
+    sink.post('3'); // two chains sharing the counter would end the round, and drop this row, by 5 250 ms
+    vi.advanceTimersByTime(1000);
+    object = android(got).BugseeFrame;
+    vi.advanceTimersByTime(250);
+    expect(got).toEqual(['3']);
+  });
+
   const throwingPost = () => {
     const postMessage = vi.fn(() => {
       throw new Error('gone');

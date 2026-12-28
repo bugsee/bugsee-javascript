@@ -122,8 +122,8 @@ export function createFrameSink(opts: {
   // Rows buffered before the object exists are delivered when it appears, even if the frame never posts again (a frame that only
   // fetches at load). Bounded and quiet: giving up is not an error (the sink is one-way, silence means nothing).
   const retry = (): void => {
-    armed = false;
     pinned ??= find();
+    armed = false; // only now: a row posted from inside `onError` during the look-up must not start a second chain
     if (pinned !== undefined) {
       drain(pinned);
       return;
