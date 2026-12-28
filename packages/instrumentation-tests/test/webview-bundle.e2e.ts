@@ -383,16 +383,54 @@ const FRAME_RAW_BUDGET = 112 * KB; // (2026-12-28, #959 and what follows: see ab
 // (2026-12-26, #803 item 8, after merging main aec566050 with #837): 69,140 B raw / 24,715 B gzip against 68,128 / 24,341 on main (+1,012 / +374): the ancestor walk and the platform-first read in the shared latch helper. gzip 24 to 25 KiB (25,600 B, 885 B of headroom); raw stays at 68 KiB (69,632 B, 492 B of headroom). Owner decision: no strict WebView cap, minification stays on.
 const FRAME_GZIP_BUDGET = 42 * KB; // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, #907: see the entry above RAW_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
 
-import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
+// (2026-12-28, #927: the masking-only sub-frame script, 49,879 B raw / 18,972 B gzip measured on main 6473d33be: about 2 KiB of headroom each)
+const FRAME_MASK_RAW_BUDGET = 51 * KB;
+const FRAME_MASK_GZIP_BUDGET = 21 * KB;
+/** Everything the masking-only script is made of. A module that is not here needs a reason to be in every frame (#927). */
+const FRAME_MASK_MODULES = [
+  'core/carrier',
+  'core/crash',
+  'core/never-throw',
+  'core/sensitive-input',
+  'core/sensitive-replacement',
+  'core/shared-registry',
+  'util/intrinsics',
+  'util/pinned-global',
+  'util/report-guarded',
+  'util/unpatched-timer',
+  'webview/dom-reads',
+  'webview/frame-attach',
+  'webview/frame-boot',
+  'webview/frame-launch',
+  'webview/frame-mask',
+  'webview/frame-role',
+  'webview/iife-frame-mask',
+  'webview/listener-guard',
+  'webview/obscuring-composer',
+  'webview/obscuring-source',
+  'webview/secure-watch',
+  'webview/shadow-roots',
+  'webview/unnested-sink',
+];
+
+import {
+  buildShipped,
+  FRAME_MASK_NAME,
+  FRAME_NAME,
+  IIFE_ENTRY,
+  type Shipped,
+} from './webview-shipped';
 
 describe('@bugsee/webview injectable IIFE bundle guard', () => {
   let outDir = '';
   let shipped: Shipped;
   let frame: Shipped;
+  let mask: Shipped;
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-iife-'));
     shipped = await buildShipped(outDir);
     frame = await buildShipped(outDir, FRAME_NAME);
+    mask = await buildShipped(outDir, FRAME_MASK_NAME);
   }, 120_000);
   afterAll(() => {
     if (outDir) rmSync(outDir, { recursive: true, force: true });
@@ -453,5 +491,36 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     expect(typeof api.launch).toBe('function');
     expect(typeof api.VERSION).toBe('string');
     expect(sandbox.BugseeWebView).toBeUndefined(); // one global per script: the two can be injected side by side
+  });
+
+  /** A metafile path as `<package>/<path from src, without extension>`. */
+  const moduleName = (input: string): string =>
+    input.replace(/^.*?([^/]+)\/src\/(.*)\.ts$/, '$1/$2');
+
+  // This is also why the browser e2e runs only a short list against the masking-only script
+  // (`webview-frame-mask.browser.e2e.ts`): both sub-frame scripts are built from the SAME masking modules (what of each the
+  // bundler keeps is not compared here), so the long masking suite runs against the script with capture only.
+  it('the masking-only script is made of the masking modules and nothing else, none of them capture (#927)', () => {
+    expect(mask.externalImports).toEqual([]);
+    expect(mask.inputs.map(moduleName).sort()).toEqual(FRAME_MASK_MODULES);
+    // one source: beyond its own entry, it is made of what the script with capture is made of
+    const own = ['webview/iife-frame-mask', 'webview/frame-mask'];
+    const full = new Set(frame.inputs.map(moduleName));
+    expect(FRAME_MASK_MODULES.filter((m) => !full.has(m)).sort()).toEqual([...own].sort());
+  });
+
+  it('the masking-only script is within its own size budget and loads as BugseeWebViewFrame (#927)', () => {
+    console.info(
+      `[webview frame-mask iife, shipped] ${mask.bytes} B raw / ${mask.gzipBytes} B gzip`,
+    );
+    expect(mask.bytes).toBeLessThan(FRAME_MASK_RAW_BUDGET);
+    expect(mask.gzipBytes).toBeLessThan(FRAME_MASK_GZIP_BUDGET);
+    const sandbox: Record<string, unknown> = { console };
+    sandbox.globalThis = sandbox;
+    createContext(sandbox);
+    runInContext(mask.code, sandbox);
+    const api = sandbox.BugseeWebViewFrame as { launch?: unknown; VERSION?: unknown };
+    expect(typeof api.launch).toBe('function');
+    expect(typeof api.VERSION).toBe('string');
   });
 });
