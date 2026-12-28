@@ -79,7 +79,7 @@ describe('the e2e shard plan', () => {
         .map((m) => read(`test/${m[1]}.ts`))
         .join('');
     const timed =
-      /performance\.now\(\)|Date\.now\(\)\s*-|toBeLessThan|waitForTimeout\(|\bsleep\(|\bsettle\(|\bwait\(\d|\bdelay\(|setTimeout\(\s*\w+\s*,\s*[\d_]+\s*\)/;
+      /performance\.now\(\)|Date\.now\(\)\s*-|toBeLessThan|waitForTimeout\(|\bsleep\(|\bsettle\(|\bwait\(\d|\bdelay\(|setTimeout\(\s*\w+\s*,\s*(?:[\d_]+|[A-Z][A-Z\d_]*)\s*\)/;
     const bounded = files.filter((f) => timed.test(source(f)));
     expect(bounded.length).toBeGreaterThan(50);
     for (const file of bounded)

@@ -45,6 +45,7 @@ export const SERIAL: Readonly<Record<string, string>> = {
   'test/background-scheduler.browser.e2e.ts': 'long tasks and input delay, before against after',
   'test/main-thread-lag.browser.e2e.ts': 'idle main-thread lag under 10 ms',
   'test/flood-control.e2e.ts': 'counts reports within flood windows',
+  'test/sw-event.browser.e2e.ts': 'gives a late duplicate upload a fixed time, then counts',
   // These wait a fixed time and then expect that nothing (more) has arrived: on a loaded runner what should not come can come
   // after the look, and the test passes without having seen it.
   ...Object.fromEntries(
