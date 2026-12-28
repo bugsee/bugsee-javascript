@@ -276,8 +276,12 @@ export interface BugseeLaunchOptions {
   captureNetwork?: boolean;
   /**
    * How an unhandled promise rejection is disposed of. Default `'preserve'`: capture it, then
-   * reproduce Node's own outcome (print + exit 1). `'warn'` captures and prints but stays alive (Sentry's
-   * default); `'none'` installs no listener, leaving Node's behaviour completely untouched.
+   * reproduce the runtime's own outcome (Node and Bun: print + exit 1; an Electron main process: it keeps
+   * running). `'warn'` captures and prints but stays alive (Sentry's default); `'none'` installs no
+   * listener, leaving the runtime's behaviour completely untouched.
+   *
+   * On Bun a rejection handled after the event loop has drained ends the process at once (exit code 1), before
+   * the report can be uploaded: it is sent by the next launch, which needs disk capture (the default).
    */
   unhandledRejections?: UnhandledRejectionMode;
   /**
