@@ -259,9 +259,9 @@ function redactDocument(text: string, options?: ShapeRedactionOptions): string {
   }
 }
 
-/** A key and its colon wherever they stand, quoted or bare. The lengths are bounded and a bare one starts a word, so the scan is linear. */
+/** A key and its colon wherever they stand, quoted or bare. The lengths are bounded, so the scan is linear (no lookbehind: WebKit 15). */
 const ANY_KEY =
-  /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|(?<![\w$-])([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
+  /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
 /** A value the pair pass replaces whole (or none), followed by nothing but the end, a closing bracket or the next pair. */
 const FLAT_VALUE =
   /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*(?=$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:))/y;
