@@ -270,6 +270,7 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
     await expect
       .poll(() => page.evaluate('window.__bugsee_bridge.snapshot()'), { timeout: 10_000 })
       .toBe('[]');
+    await page.waitForTimeout(600); // a pull can read the removal before it is pushed: give that push time to land
     const after = await page.evaluate(
       (from) => (window as unknown as { __posts: string[] }).__posts.slice(from),
       before,

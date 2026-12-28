@@ -708,6 +708,122 @@ function partName(headers: string): string | undefined {
 }
 
 /**
+ * The blank line that ends the head of a part or of a message, from the line break before it. CRLF is what the RFC says; bare LF, a mix, and
+ * a blank line with spaces on it are read too.
+ */
+const BLANK_LINE = /\n[ \t\r]*\n/;
+
+/** The boundary a multipart Content-Type declares. */
+const BOUNDARY = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i;
+
+/** The value of the `Content-Type` header of a head, with the lines that continue it. */
+function typeOfHead(head: string): string | undefined {
+  const header = /^[ \t]*content-type[ \t]*:(.*(?:\r?\n[ \t].*)*)/im.exec(head);
+  return header?.[1]?.replace(/[\r\n]/g, '').trim();
+}
+
+/** The address of a request line (`GET /x?token=… HTTP/1.1`) as any URL is sanitized; another first line stays. */
+function redactRequestLine(head: string, options: ShapeRedactionOptions | undefined): string {
+  return head.replace(
+    /^([^ \r\n]+ )([^ \r\n]+)/,
+    (_line, method: string, target: string) => method + sanitizeUrl(target, options),
+  );
+}
+
+/** A change set in a batch is two messages inside messages; what sits deeper is dropped. */
+const MESSAGE_DEPTH = 2;
+
+/** An HTTP request or response: its request line sanitized as an address, its body by its own Content-Type. */
+function redactHttpMessage(
+  content: string,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const message = content.trimStart();
+  const blank = BLANK_LINE.exec(message);
+  const head = blank === null ? message : message.slice(0, blank.index);
+  // no line between the head and the body, or no head: a body that names a sensitive key is in there, on a line of its own
+  const brace = head.search(/^[ \t]*[[{]/m);
+  if (brace >= 0 && namesSensitiveKey(head.slice(brace))) {
+    return REDACTED;
+  }
+  const gap = blank?.[0] ?? '';
+  const body = message.slice(head.length + gap.length);
+  return (
+    content.slice(0, content.length - message.length) +
+    redactRequestLine(head, options) +
+    gap +
+    // JSON is opened as carried text, which keeps the bytes of one with nothing to redact
+    (openCarried(body, options, 0) ?? sanitizeAt(body, typeOfHead(head), options, depth + 1))
+  );
+}
+
+/**
+ * A part that is a message of its own (#969): an HTTP request or response of a batch (`application/http`), or a multipart (an OData change
+ * set). Any other part, and one that is JSON after all (the multipart pass read it), stays.
+ */
+function redactMessagePart(
+  content: string,
+  type: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const media = type?.toLowerCase() ?? '';
+  const http = media.startsWith('application/http');
+  if ((!http && !media.startsWith('multipart/')) || CARRIES_JSON.test(content)) {
+    return content;
+  }
+  if (depth >= MESSAGE_DEPTH) {
+    return REDACTED;
+  }
+  if (http) {
+    return redactHttpMessage(content, options, depth);
+  }
+  const boundary = BOUNDARY.exec(type as string);
+  if (boundary !== null && !content.includes(`--${boundary[1] ?? boundary[2]}`)) {
+    return namesSensitiveKey(content) ? REDACTED : content; // its parts cannot be told apart
+  }
+  return sanitizeAt(content, type, options, depth + 1);
+}
+
+/** The parts of a multipart body that are messages of their own, each sanitized by what it is. */
+function redactMessages(
+  body: string,
+  contentType: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const declared = BOUNDARY.exec(contentType ?? '');
+  const delimiter = declared
+    ? `--${declared[1] ?? declared[2]}`
+    : body.startsWith('--')
+      ? body.slice(0, body.indexOf('\n')).trimEnd()
+      : '';
+  if (!delimiter) {
+    return body;
+  }
+  // a delimiter is one only where a line begins: the same text inside a body does not end its part
+  const line = `\n${delimiter}`;
+  return `\n${body}`
+    .split(line)
+    .map((part) => {
+      const blank = BLANK_LINE.exec(part);
+      if (blank === null) {
+        return part; // a preamble, the closing `--`, or a part with no header block
+      }
+      const start = blank.index + blank[0].length;
+      const value = part.slice(start);
+      // what is left of the line break before the next delimiter is framing
+      const trailing = value.endsWith('\r') ? '\r' : '';
+      const content = value.slice(0, value.length - trailing.length);
+      const type = typeOfHead(part.slice(0, blank.index));
+      return part.slice(0, start) + redactMessagePart(content, type, options, depth) + trailing;
+    })
+    .join(line)
+    .slice(1);
+}
+
+/**
  * Redact sensitive parts of a `multipart/form-data` body, or undefined when it is not multipart.
  *
  * Nothing else could reach these: a part's value sits alone after a blank line carrying no `=` and no `:`,
@@ -784,6 +900,16 @@ export function sanitizeBody(
   contentType: string | undefined,
   options?: ShapeRedactionOptions,
 ): string {
+  return sanitizeAt(body, contentType, options, 0);
+}
+
+/** {@link sanitizeBody} at `depth` messages inside messages. */
+function sanitizeAt(
+  body: string,
+  contentType: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
   // Parse as JSON when the TYPE says so OR the body SHAPE says so. Type alone was not enough: the textual
   // passes below are structurally incapable of reading JSON (the form pass needs `=`, the colon pass rejects
   // `{"password"` as a field name), so a JSON body under any non-canonical JSON media type was returned
@@ -833,10 +959,12 @@ export function sanitizeBody(
   // `code=` / `key=` are credentials in a declared form body (an OAuth token exchange), but only text elsewhere.
   const declared = isFormContentType(contentType);
   const pairs = redactFormBody(multipart, declared);
-  return redactShapes(
+  const out = redactShapes(
     redactSensitiveColonLines(declared ? redactCarriedFields(pairs, options) : pairs),
     options,
   );
+  // last, over what every other pass left: it can only mask more
+  return redactMessages(out, contentType, options, depth);
 }
 
 /** One character written as percent escapes (UTF-8); read one at a time, so that a bad byte does not keep its neighbours encoded. */
