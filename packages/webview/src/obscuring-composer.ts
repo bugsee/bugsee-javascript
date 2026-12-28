@@ -770,6 +770,27 @@ export function createObscuringComposer(opts: {
     }
     return false;
   };
+  /** The windows whose last report said `u: 1`. The next one without it may bring nothing but that: native is told nothing then. */
+  const saidUnpainted = new WeakMap<object, boolean>();
+  const noteMark = (win: object, u: unknown): boolean => {
+    const before = saidUnpainted.get(win);
+    saidUnpainted.set(win, u === 1);
+    return before === true && u !== 1;
+  };
+  const areaKey = (a: SecureArea): string =>
+    `${a.type},${a.top},${a.left},${a.bottom},${a.right},${a.focused}`;
+  /** (not `JSONStringify`: a page's own `toJSON` would make every set the same) */
+  const sameAreas = (a: readonly SecureArea[] | undefined, b: readonly SecureArea[]): boolean => {
+    if (a?.length !== b.length || (a === COLLAPSED) !== (b === COLLAPSED)) {
+      return false;
+    }
+    for (let i = 0; i < b.length; i += 1) {
+      if (areaKey(a[i] as SecureArea) !== areaKey(b[i] as SecureArea)) {
+        return false;
+      }
+    }
+    return true;
+  };
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
     try {
@@ -1637,6 +1658,12 @@ export function createObscuringComposer(opts: {
     const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
     const win = e.source as object;
     const mark = loadMark.get(win);
+    // nothing but the mark is new where the frame was neither held nor marked unheard, and its proof is what it was
+    const onlyMark =
+      noteMark(win, data.u) &&
+      !staleWins.has(win) &&
+      !(marked || saysUnheard) &&
+      proven.has(win) === (data.h === 1);
     // the mask of a frame whose document loaded again lifts only for a report that is provably not the old document's: a NEW instance, or one sent after that load
     if (
       !heldUnpainted(data.u, win, reported, doc, data.areas.length > 0) &&
@@ -1660,7 +1687,7 @@ export function createObscuringComposer(opts: {
     // document than the attachment's (a cross-origin one committed: unreadable, so it carries no stamp we can see; or a new same-origin one),
     // so this report, from the current document's script, must not be dropped (#893)
     attachments.release(e.source);
-    acceptBubble(e.source, data.areas, doc, data.h === 1);
+    acceptBubble(e.source, data.areas, doc, data.h === 1, onlyMark);
     if (arrived) {
       syncAttachments(); // in the same step: the frame is read from now on
     }
@@ -1671,6 +1698,7 @@ export function createObscuringComposer(opts: {
     areas: readonly unknown[],
     producer: unknown,
     heard = false,
+    onlyMark = false,
   ): void => {
     if (heard) {
       proven.add(win as object);
@@ -1679,10 +1707,12 @@ export function createObscuringComposer(opts: {
     }
     areasDoc.set(win as object, producer); // which document these areas are of: a later teardown must not drop another document's
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
-    childAreas.set(
-      win,
-      areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(areas), // drop malformed/non-finite rects before composing
-    );
+    const before = childAreas.get(win);
+    const next = areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(areas); // drop malformed/non-finite rects before composing
+    childAreas.set(win, next);
+    if (onlyMark && sameAreas(before, next)) {
+      return; // the report that only drops `u`, of a frame that was not held: what native masks is what it was
+    }
     source.invalidate(); // this post is the new baseline for the change gate
     emit();
   };

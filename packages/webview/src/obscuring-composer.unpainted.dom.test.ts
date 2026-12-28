@@ -755,3 +755,95 @@ describe('a frame script and its unpainted document (#965)', () => {
     expect(paint.waits).toEqual([]);
   });
 });
+
+// Native pulls on every `secure`: a frame that only stops saying `u` must cost none (measured with 20 frames on a phone).
+describe('the messages a paint mark costs (#965)', () => {
+  const B = { type: 'text', top: 5, left: 2, bottom: 9, right: 4 };
+  /** A frame there since before the last one that listed nothing, so nothing of it is held. */
+  const reported = () => {
+    const { pushed } = compose();
+    const f = reusedWindowFrame(false);
+    const say = (areas: unknown[], extra: Record<string, unknown> = {}) =>
+      bubble(f.win, areas, true, { n: 'one', ...extra });
+    return { pushed, say };
+  };
+
+  it('posts nothing for the report that only drops the mark', () => {
+    const { pushed, say } = reported();
+    say([A], { u: 1, q: 1 });
+    const posts = pushed.length;
+    say([A], { q: 2 });
+    expect(pushed).toHaveLength(posts);
+  });
+
+  it('counts one message a frame for twenty frames', () => {
+    const { pushed } = compose();
+    const frames = Array.from({ length: 20 }, () => reusedWindowFrame(false));
+    const before = pushed.length;
+    for (const f of frames) bubble(f.win, [A], true, { n: 'one', u: 1, q: 1 });
+    for (const f of frames) bubble(f.win, [A], true, { n: 'one', q: 2 });
+    expect(pushed.length - before).toBe(20);
+  });
+
+  it.each([
+    ['other areas', [B], {}],
+    ['one area more', [A, B], {}],
+    ['proof it did not have', [A], { h: 1 }],
+    ['that it receives no events', [A], { h: 0 }],
+    ['more areas than are read', Array.from({ length: 1001 }, () => A), {}],
+  ])('posts where the report without the mark brings %s', (_, areas, extra) => {
+    const { pushed, say } = reported();
+    say([A], { u: 1, q: 1 });
+    const posts = pushed.length;
+    say(areas, { q: 2, ...extra });
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  it('posts where an empty set becomes more areas than are read', () => {
+    const { pushed, say } = reported();
+    say([], { u: 1, q: 1 });
+    const posts = pushed.length;
+    say(
+      Array.from({ length: 1025 }, () => A),
+      { q: 2 },
+    );
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  it('posts where the report without the mark is heard again after it received no events', () => {
+    const { pushed } = compose();
+    const f = reusedWindowFrame(false);
+    f.state.readable = false;
+    bubble(f.win, [A], false, { n: 'one', q: 1, u: 1, h: 0 });
+    const posts = pushed.length;
+    bubble(f.win, [A], false, { n: 'one', q: 2 });
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  it('posts a repeat that no marked report came before, as it did', () => {
+    const { pushed, say } = reported();
+    say([A], { q: 1 });
+    const posts = pushed.length;
+    say([A], { q: 2 });
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  it('posts once after the mark, not for every repeat', () => {
+    const { pushed, say } = reported();
+    say([A], { u: 1, q: 1 });
+    say([A], { q: 2 });
+    const posts = pushed.length;
+    say([A], { q: 3 });
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  it('posts the report that lifts a held frame', () => {
+    const { pushed, say } = reported();
+    say([A], { q: 1 });
+    say([A], { u: 1, q: 2, n: 'two' }); // a new document: held
+    const posts = pushed.length;
+    say([A], { q: 3, n: 'two' });
+    expect(pushed.length).toBeGreaterThan(posts);
+    expect(pushed.at(-1)).toEqual([PLACED_A]);
+  });
+});

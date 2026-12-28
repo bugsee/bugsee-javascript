@@ -5,6 +5,9 @@ import { ReflectApply } from '@bugsee/util';
 const POLL_MS = 100;
 /** A loaded document that made no paint entry (none drawn yet, nothing to count, an engine without them) is taken as painted after these polls. */
 const LOADED_POLLS = 5;
+/** A loaded document in which two animation frames ran is taken as painted this many polls after: WKWebView makes no paint entry for many a
+ *  page that paints. 200 ms is nearly twice the longest the old picture was seen after a navigation (110 ms, on a phone). */
+const MARGIN_POLLS = 2;
 /** A document that does not finish loading (a hanging image, a long poll, a stream) is taken as painted this many polls after two animation
  *  frames ran in it: none runs while rendering is blocked or the frame is not rendered. 2 s is four times the loaded document's wait, and some
  *  twenty-five times the longest old picture recorded on a phone (79 ms). */
@@ -51,6 +54,7 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
   let asked = false;
   let drawn = false;
   let drawnPolls = 0;
+  let marginPolls = 0;
   /** A window outlives its documents, and each numbers its own requests: after another has come, ours went with `doc`, and the number
    *  names someone else's. */
   const here = (): boolean => (win as { document?: unknown }).document === doc;
@@ -100,6 +104,15 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
       return false; // no way to look again: nothing is held for good
     }
   };
+  const look = (): void => {
+    try {
+      if (waiting) {
+        askForFrames();
+      }
+    } catch {
+      // unreadable: nothing to ask for
+    }
+  };
   // never cleared: after `stop()` one more poll runs and does nothing
   const poll = (): void => {
     if (!waiting) {
@@ -111,25 +124,24 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
     } catch {
       // unreadable: taken for loaded
     }
-    if (!loaded) {
-      try {
-        askForFrames();
-      } catch {
-        // unreadable: nothing to ask for
-      }
-    }
-    if (
-      painted() ||
-      (loaded && ++loadedPolls > LOADED_POLLS) ||
-      (drawn && ++drawnPolls > DRAWN_POLLS) ||
-      !lookAgain()
-    ) {
+    look();
+    const waitedOut = loaded
+      ? ++loadedPolls > LOADED_POLLS || (drawn && ++marginPolls > MARGIN_POLLS)
+      : drawn && ++drawnPolls > DRAWN_POLLS;
+    if (painted() || waitedOut || !lookAgain()) {
       finish();
       done();
     }
   };
   if (painted() || !lookAgain()) {
     return undefined;
+  }
+  look();
+  try {
+    // the frames are asked for when the document is parsed, without waiting for a look (the page's own method only loses that)
+    (doc as Document).addEventListener('DOMContentLoaded', look);
+  } catch {
+    // not to be heard from: the next look asks
   }
   return {
     pending: () => {

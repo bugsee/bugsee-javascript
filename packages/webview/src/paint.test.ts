@@ -74,7 +74,11 @@ describe('awaitPaint (#965)', () => {
 
   describe('in a document that never finishes loading', () => {
     /** A window whose animation frames the test runs, one rendering step at a time. */
-    const framed = async (readyState = 'interactive', body: unknown = { firstChild: null }) => {
+    const framed = async (
+      readyState = 'interactive',
+      body: unknown = { firstChild: null },
+      more: object = {},
+    ) => {
       const queue = new Map<number, { win: unknown; callback: () => void }>();
       let next = 0;
       vi.stubGlobal('requestAnimationFrame', function (this: unknown, callback: () => void) {
@@ -86,7 +90,7 @@ describe('awaitPaint (#965)', () => {
         queue.delete(handle);
       });
       const awaitPaint = await load();
-      const doc = { readyState, body };
+      const doc = { readyState, body, ...more };
       const f = { win: { performance: new FakePerformance(), document: doc as object }, doc };
       const done = vi.fn();
       const wait = awaitPaint(f.win, f.doc, done);
@@ -99,6 +103,60 @@ describe('awaitPaint (#965)', () => {
       };
       return { ...f, queue, done, wait, render };
     };
+
+    // WKWebView makes no paint entry for many a page that paints: the frames say it (the old picture was last seen 110 ms after a navigation)
+    it('takes a loaded document for painted 200 ms after its two animation frames', async () => {
+      const f = await framed('complete');
+      f.render();
+      f.render();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(f.done).not.toHaveBeenCalled();
+      expect(f.wait?.pending()).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.done).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts the 200 ms from `load` where the frames ran before it', async () => {
+      const f = await framed();
+      f.render();
+      f.render();
+      await vi.advanceTimersByTimeAsync(1000);
+      f.doc.readyState = 'complete';
+      await vi.advanceTimersByTimeAsync(200);
+      expect(f.done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.done).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['no frame ran', 0],
+      ['one ran', 1],
+    ])('gives a loaded document 500 ms where %s', async (_, rendered) => {
+      const f = await framed('complete');
+      for (let i = 0; i < rendered; i += 1) f.render();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.done).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks in a loaded document that had no body at the start and was not heard being parsed', async () => {
+      const f = await framed('complete', null);
+      Object.assign(f.doc, { body: {} });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.queue.size).toBe(1);
+    });
+
+    it('asks as soon as the document is parsed, without waiting for a look at it', async () => {
+      const heard: Array<[string, () => void]> = [];
+      const f = await framed('loading', null, {
+        addEventListener: (type: string, listener: () => void) => heard.push([type, listener]),
+      });
+      expect(f.queue.size).toBe(0);
+      Object.assign(f.doc, { readyState: 'interactive', body: {} });
+      for (const [type, listener] of heard) if (type === 'DOMContentLoaded') listener();
+      expect(f.queue.size).toBe(1);
+    });
 
     it('takes it for painted 2 s after two animation frames', async () => {
       const f = await framed();
