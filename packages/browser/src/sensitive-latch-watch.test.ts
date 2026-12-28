@@ -611,17 +611,28 @@ describe('coverSensitiveLatch (#909)', () => {
     w.release();
   });
 
-  it('puts the observer on a shadow root that arrives while covered', () => {
+  it('puts the observer, once, on each root the coverer follows', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const root = {};
+    cover.follow(root);
+    cover.follow(root);
+    cover.follow(null);
+    expect(w.observer.observe.mock.calls.map(([at]) => at)).toEqual([w.target, root]);
+    cover.release();
+    w.release();
+  });
+
+  it('walks no added node while covered: the coverer hands it the roots', () => {
     const root = { querySelectorAll: () => [] };
     const w = watched();
     const cover = coverSensitiveLatch(w.target);
-    const host = { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] };
-    const added = [host];
+    const added = [{ nodeType: 1, shadowRoot: root, querySelectorAll: () => [] }];
     listed.set(added, 1);
     w.observer.deliver([
       { type: 'childList', target: { getRootNode: () => w.target }, addedNodes: added },
     ] as unknown as Rec[]);
-    expect(w.observer.observe).toHaveBeenCalledWith(root, expect.anything());
+    expect(w.observer.observe).not.toHaveBeenCalledWith(root, expect.anything());
     cover.release();
     w.release();
   });

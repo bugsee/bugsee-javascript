@@ -6,11 +6,16 @@ import { createObscuringSource, type MutationObserverCtor } from './obscuring-so
 // #909: the source latches every change of the document itself, so it covers the browser's latch watch while, and only
 // while, it observes and latches.
 const log = vi.hoisted(() => [] as string[]);
+const followed = vi.hoisted(() => [] as unknown[]);
 vi.mock('@bugsee/core', async (original) => ({
   ...(await original<typeof import('@bugsee/core')>()),
   coverSensitiveLatch: vi.fn((target: unknown) => {
     log.push(target === document ? 'cover' : 'cover?');
-    return { latched: () => log.push('latched'), release: () => log.push('release') };
+    return {
+      latched: () => log.push('latched'),
+      follow: (root: unknown) => void followed.push(root),
+      release: () => log.push('release'),
+    };
   }),
 }));
 
@@ -53,6 +58,7 @@ const swap = () => {
 beforeEach(() => {
   forgetRecentReplacements();
   log.length = 0;
+  followed.length = 0;
   document.body.replaceChildren();
 });
 
@@ -128,6 +134,25 @@ describe('the obscuring source covers the latch watch', () => {
     expect(log).toEqual(['release']);
     src.stop();
     expect(log).toEqual(['release', 'disconnect']);
+  });
+
+  it('hands on the roots it has when it covers, and those it finds afterwards', () => {
+    const shadowed = () => {
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'open' });
+      document.body.append(host);
+      return { host, root };
+    };
+    const before = shadowed();
+    const src = source();
+    src.start();
+    expect(followed).toContain(before.root);
+    const after = shadowed();
+    deliver([
+      { type: 'childList', target: document.body, addedNodes: [after.host], removedNodes: [] },
+    ]);
+    expect(followed).toContain(after.root);
+    src.stop();
   });
 
   it('covers again after a restart', () => {

@@ -5,7 +5,12 @@ import {
   setSensitiveLatchWatcher,
 } from './sensitive-latch-cover';
 
-const watcher = () => ({ covering: vi.fn(), latched: vi.fn(), uncovered: vi.fn() });
+const watcher = () => ({
+  covering: vi.fn(),
+  latched: vi.fn(),
+  follow: vi.fn(),
+  uncovered: vi.fn(),
+});
 
 describe('sensitive latch cover', () => {
   it('counts the covers of each target, a release once', () => {
@@ -50,6 +55,18 @@ describe('sensitive latch cover', () => {
     expect(covered).toEqual([false, true]);
     one.release();
     two.release();
+  });
+
+  it('hands the watcher every root the coverer follows', () => {
+    const target = {};
+    const seen = watcher();
+    const cover = coverSensitiveLatch(target);
+    cover.follow({}); // no watch yet: nothing to do
+    setSensitiveLatchWatcher(target, seen);
+    const root = {};
+    cover.follow(root);
+    expect(seen.follow.mock.calls).toEqual([[root]]);
+    cover.release();
   });
 
   it('tells a watcher that ended nothing', () => {

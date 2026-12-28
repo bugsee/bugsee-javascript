@@ -7,12 +7,16 @@ export interface LatchCoverWatcher {
   /** A cover begins: what is queued was queued before the coverer observed, so it is the watch's to latch. */
   covering(): void;
   latched(): void;
+  /** A shadow root the coverer observes: the watch observes it too, and so need not look for roots itself. */
+  follow(root: unknown): void;
   uncovered(): void;
 }
 
 export interface SensitiveLatchCover {
   /** Call after latching a delivery of your own: what the watch kept of the same changes is dropped. */
   latched(): void;
+  /** Call for each shadow root you observe, those you had before covering too. */
+  follow(root: unknown): void;
   /** Stop covering (idempotent). The last cover to end has the watch latch what it kept. */
   release(): void;
 }
@@ -56,6 +60,7 @@ export function coverSensitiveLatch(target: object): SensitiveLatchCover {
   let released = false;
   return {
     latched: () => coverage.watcher?.latched(),
+    follow: (root) => coverage.watcher?.follow(root),
     release: () => {
       if (released) return;
       released = true;

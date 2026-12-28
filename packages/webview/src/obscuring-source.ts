@@ -535,6 +535,7 @@ export function createObscuringSource(opts: {
       try {
         attach();
       } catch (error) {
+        uncover(); // a start that failed part way covers nothing
         // A throw here used to abort launch() AFTER the `obscuring` capability was declared, leaving native
         // stood down and receiving nothing for the whole session.
         onError?.(error);
@@ -658,6 +659,7 @@ export function createObscuringSource(opts: {
     // So every root the tracker knows — and every one it records later — gets observed too.
     const observeRoot = (root: QueryRoot): void => {
       observer?.observe(root, mutationOptions);
+      cover?.follow(root);
       watchMotion(root as Listenable, true);
     };
     let found = 0; // roots the tracker has handed over, so a look that found none says nothing
@@ -708,6 +710,8 @@ export function createObscuringSource(opts: {
       // <head>-only batch is coalesced onto the sampler (#848), an <html> attribute change (a theme class) is a normal batch.
       observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
+      // Before the roots are watched, so that each is handed on; `start` ends it if the rest of this fails.
+      cover = coverSensitiveLatch(document);
     }
     // Roots that exist before this source does: the open ones by a one-off scan, every one the wrapper recorded.
     shadow.discover(document);
@@ -826,7 +830,5 @@ export function createObscuringSource(opts: {
     );
     fonts?.addEventListener?.('loadingdone', onFonts);
     detach.push(() => fonts?.removeEventListener?.('loadingdone', onFonts));
-    // Last, so that a start that failed part way covers nothing.
-    if (observer !== undefined) cover = coverSensitiveLatch(document);
   }
 }

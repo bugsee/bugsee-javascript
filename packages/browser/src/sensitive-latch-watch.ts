@@ -71,17 +71,19 @@ const MAX_ADDED_LOOKED = 64;
  * have no such gaps, and nothing in the browser SDK reads an input inside a shadow root through this latch today (the input and
  * breadcrumb sources describe `event.target`, which is the host).
  */
+const observeRoot = (watch: Watch, root: unknown): void => {
+  if (typeof root !== 'object' || root === null || watch.roots.has(root)) return;
+  try {
+    watch.observer.observe(root, OPTIONS);
+    watch.roots.add(root); // only once it is observed: a root that refused is tried again at the next sight of it
+  } catch {
+    /* a root that cannot be observed is left to the read-time latch; the others still are */
+  }
+};
+
 const observeShadowRoots = (watch: Watch, node: unknown): void => {
   try {
-    for (const root of openShadowRootsIn(node)) {
-      if (typeof root !== 'object' || root === null || watch.roots.has(root)) continue;
-      try {
-        watch.observer.observe(root, OPTIONS);
-        watch.roots.add(root); // only once it is observed: a root that refused is tried again at the next sight of it
-      } catch {
-        /* a root that cannot be observed is left to the read-time latch; the others still are */
-      }
-    }
+    for (const root of openShadowRootsIn(node)) observeRoot(watch, root);
   } catch {
     /* the roots could not be listed */
   }
@@ -149,7 +151,7 @@ const allInTree = (target: object, records: readonly WatchRecord[]): boolean => 
 
 /**
  * A delivery. While covered, one that is wholly about the document tree is kept: only its type flips are read (cheap, and never
- * the coverer's alone). The shadow roots are followed either way.
+ * the coverer's alone). Added nodes are not walked then: the coverer hands on the roots it follows.
  */
 const deliver = (target: object, watch: Watch, records: readonly WatchRecord[]): void => {
   if (!isSensitiveLatchCovered(target) || !allInTree(target, records)) {
@@ -158,7 +160,6 @@ const deliver = (target: object, watch: Watch, records: readonly WatchRecord[]):
   }
   latchFlips(records);
   watch.kept.push(records);
-  lookAtAdded(records, watch);
 };
 
 /**
@@ -186,6 +187,7 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
       const kept = watch;
       setSensitiveLatchWatcher(target, {
         covering: () => latchNow(kept),
+        follow: (root) => observeRoot(kept, root),
         latched: () => {
           kept.kept = [];
         },
