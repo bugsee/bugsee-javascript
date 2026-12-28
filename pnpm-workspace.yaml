@@ -68,8 +68,8 @@ overrides:
   ws@8: ^8.23.1
   # minimatch escape()/globparts advisories (via @microsoft/api-extractor, @stryker-mutator/core, readdir-glob); drop when they require >=11.0.8.
   minimatch@10: ^11.0.8
-  # GHSA-86w9-cpqp-85rv et al. (via listhen); drop when listhen requires >=1.4.3.
-  node-forge@1: ^1.4.3
+  # GHSA-86w9-cpqp-85rv, GHSA-9qhm-wq3j-j774 et al. (via listhen); drop when listhen requires >=1.5.0.
+  node-forge@1: ^1.5.0
   # GHSA-6g55-p6wh-862q et al. (next 15 pins postcss 8.4.31 exactly); drop when next 15 ships >=8.5.23.
   next>postcss: ^8.5.23
   # GHSA-rj75-hqrm-r3gf (via cssnano plugins); drop when they require >=7.1.6.
