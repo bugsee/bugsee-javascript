@@ -1,4 +1,4 @@
-import { ReflectApply, ReflectConstruct, StringPrototypeIncludes } from '@bugsee/util';
+import { ReflectConstruct } from '@bugsee/util';
 import { REDACTED } from './sensitive';
 
 // The rules are built at their first use, not at load: building their Unicode classes costs milliseconds of every start-up on a phone,
@@ -8,9 +8,13 @@ const lazyRule = (pattern: string): (() => RegExp) => {
   let rule: RegExp | undefined;
   return () => (rule ??= ReflectConstruct(NativeRegExp, [pattern, 'gu']) as RegExp);
 };
-const mayHoldAddress = (text: string): boolean =>
-  ReflectApply(StringPrototypeIncludes, text, ['@']) ||
-  ReflectApply(StringPrototypeIncludes, text, ['%']);
+// By index, not by a String method: one that a library had broken before this module loaded would let an address through.
+const mayHoldAddress = (text: string): boolean => {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '@' || text[i] === '%') return true;
+  }
+  return false;
+};
 
 // The characters an address's local part can neither contain nor start after, as the inside of a character class.
 const EMAIL_BOUNDARY = String.raw`\s/@:?#,;<>()[\]"'`;
@@ -54,11 +58,11 @@ export const replaceRouteEmails = (text: string, replacement: string): string =>
  * an address (`%3Credacted%3E@host.example.com`), and redacting it would eat the host. Only THAT: a user name that is an address
  * (`ftp://bob@corp.io:%3Credacted%3E@files.corp.io`) is still redacted, as is one glued to or inside a URL.
  */
-const PASSWORD_MARKER_AND_HOST = /%3Credacted%3E@[\p{L}\p{N}.-]+/u;
+const PASSWORD_MARKER_AND_HOST = String.raw`%3Credacted%3E@[\p{L}\p{N}.-]+`;
 // The marker wins at its own position, as it did when the address rule looked behind instead of consuming the boundary character: so the
 // address alternative may not START (after its boundary character) where a marker starts.
 const protectedOrAddress = lazyRule(
-  `(${PASSWORD_MARKER_AND_HOST.source})|(^|[${EMAIL_BOUNDARY}])(?!${PASSWORD_MARKER_AND_HOST.source})([^${EMAIL_BOUNDARY}]+${ADDRESS_REST})`,
+  `(${PASSWORD_MARKER_AND_HOST})|(^|[${EMAIL_BOUNDARY}])(?!${PASSWORD_MARKER_AND_HOST})([^${EMAIL_BOUNDARY}]+${ADDRESS_REST})`,
 );
 
 /** `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default), a redacted password's host left alone. */

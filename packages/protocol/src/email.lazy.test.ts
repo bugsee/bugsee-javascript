@@ -193,6 +193,19 @@ describe('building the address rules', () => {
     expect(built()).toBe(1);
   });
 
+  it('still redacts when `String.prototype.includes` was already broken at load', async () => {
+    const real = String.prototype.includes;
+    vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, part, from) {
+      return part === '@' || part === '%' ? false : real.call(this, part, from);
+    });
+    const { email } = await load();
+    const redacted = email.redactEmails('ann@example.com');
+    const route = email.replaceRouteEmails('/u/ann%40example.com', ':email');
+    vi.restoreAllMocks();
+    expect(redacted).toBe('<redacted>');
+    expect(route).toBe('/u/:email');
+  });
+
   it('still redacts when the page replaces `String.prototype.includes` afterwards', () => {
     vi.spyOn(String.prototype, 'includes').mockReturnValue(false);
     const redacted = redactEmails('ann@example.com');
