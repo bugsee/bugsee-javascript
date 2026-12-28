@@ -708,63 +708,30 @@ function partName(headers: string): string | undefined {
 }
 
 /**
- * Where the head of a part or of a message ends, and how long the blank line is (its two line breaks); `[-1, 0]` when there is none. CRLF is
- * what the RFC says; bare LF, a mix, and a blank line with spaces on it are read too.
+ * The blank line that ends the head of a part or of a message, from the line break before it. CRLF is what the RFC says; bare LF, a mix, and
+ * a blank line with spaces on it are read too.
  */
-function headEnd(text: string): [at: number, gap: number] {
-  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) {
-    let next = at + 1;
-    while (text[next] === ' ' || text[next] === '\t' || text[next] === '\r') {
-      next += 1;
-    }
-    if (text[next] === '\n') {
-      return [at, next + 1 - at];
-    }
-  }
-  return [-1, 0];
-}
+const BLANK_LINE = /\n[ \t\r]*\n/;
 
 /** The boundary a multipart Content-Type declares. */
 const BOUNDARY = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i;
 
 /** The value of the `Content-Type` header of a head, with the lines that continue it. */
 function typeOfHead(head: string): string | undefined {
-  let value: string | undefined;
-  for (const line of head.split('\n')) {
-    if (value !== undefined) {
-      if (line[0] !== ' ' && line[0] !== '\t') {
-        break;
-      }
-      value += line;
-    } else {
-      const colon = line.indexOf(':');
-      if (colon > 0 && line.slice(0, colon).trim().toLowerCase() === 'content-type') {
-        value = line.slice(colon + 1);
-      }
-    }
-  }
-  return value?.trim();
+  const header = /^[ \t]*content-type[ \t]*:(.*(?:\r?\n[ \t].*)*)/im.exec(head);
+  return header?.[1]?.replace(/[\r\n]/g, '').trim();
 }
 
 /** The address of a request line (`GET /x?token=… HTTP/1.1`) as any URL is sanitized; another first line stays. */
 function redactRequestLine(head: string, options: ShapeRedactionOptions | undefined): string {
-  const end = head.indexOf('\n');
-  const words = head.slice(0, end < 0 ? head.length : end).split(' ');
-  if (words.length !== 3 || !(words[2] as string).startsWith('HTTP/')) {
-    return head;
-  }
-  const target = sanitizeUrl(words[1] as string, options);
-  return `${words[0]} ${target} ${words[2]}${end < 0 ? '' : head.slice(end)}`;
+  return head.replace(
+    /^([^ \r\n]+ )([^ \r\n]+)(?= HTTP\/)/,
+    (_line, method: string, target: string) => method + sanitizeUrl(target, options),
+  );
 }
 
 /** A change set in a batch is two messages inside messages; what sits deeper is dropped. */
 const MESSAGE_DEPTH = 2;
-
-/** A message whose lines before the first blank one hold a body (none, or no line between) that names a sensitive key. */
-function holdsStrayBody(head: string): boolean {
-  const brace = head.indexOf('{');
-  return brace >= 0 && namesSensitiveKey(head.slice(brace));
-}
 
 /** An HTTP request or response: its request line sanitized as an address, its body by its own Content-Type. */
 function redactHttpMessage(
@@ -772,21 +739,22 @@ function redactHttpMessage(
   options: ShapeRedactionOptions | undefined,
   depth: number,
 ): string {
-  const lead = content.length - content.trimStart().length;
-  const message = content.slice(lead);
-  const [at, gap] = headEnd(message);
-  const head = at < 0 ? message : message.slice(0, at);
-  if (holdsStrayBody(head)) {
+  const message = content.trimStart();
+  const blank = BLANK_LINE.exec(message);
+  const head = blank === null ? message : message.slice(0, blank.index);
+  // no line between the head and the body, or no head: a body that names a sensitive key is in there
+  const brace = head.indexOf('{');
+  if (brace >= 0 && namesSensitiveKey(head.slice(brace))) {
     return REDACTED;
   }
-  if (at < 0) {
+  if (blank === null) {
     return content;
   }
-  const body = message.slice(at + gap);
+  const body = message.slice(head.length + blank[0].length);
   return (
-    content.slice(0, lead) +
+    content.slice(0, content.length - message.length) +
     redactRequestLine(head, options) +
-    message.slice(at, at + gap) +
+    blank[0] +
     (body === '' ? body : sanitizeAt(body, typeOfHead(head), options, depth + 1))
   );
 }
@@ -827,25 +795,28 @@ function redactMessages(
   depth: number,
 ): string {
   const declared = BOUNDARY.exec(contentType ?? '');
-  const firstLine = body.indexOf('\n');
-  if (declared === null && !(body.startsWith('--') && firstLine > 2)) {
+  const delimiter = declared
+    ? `--${declared[1] ?? declared[2]}`
+    : body.startsWith('--')
+      ? body.slice(0, body.indexOf('\n')).trimEnd()
+      : '';
+  if (delimiter.length < 3) {
     return body;
   }
-  const delimiter =
-    declared === null ? body.slice(0, firstLine).trimEnd() : `--${declared[1] ?? declared[2]}`;
   return body
     .split(delimiter)
     .map((part) => {
-      const [at, gap] = headEnd(part);
-      if (at < 0) {
+      const blank = BLANK_LINE.exec(part);
+      if (blank === null) {
         return part; // a preamble, the closing `--`, or a part with no header block
       }
-      const value = part.slice(at + gap);
+      const start = blank.index + blank[0].length;
+      const value = part.slice(start);
       // the line break before the next boundary is framing
-      const trailing = value.endsWith('\r\n') ? '\r\n' : value.endsWith('\n') ? '\n' : '';
+      const trailing = /\r?\n$/.exec(value)?.[0] ?? '';
       const content = value.slice(0, value.length - trailing.length);
-      const type = typeOfHead(part.slice(0, at));
-      return part.slice(0, at + gap) + redactMessagePart(content, type, options, depth) + trailing;
+      const type = typeOfHead(part.slice(0, blank.index));
+      return part.slice(0, start) + redactMessagePart(content, type, options, depth) + trailing;
     })
     .join(delimiter);
 }
