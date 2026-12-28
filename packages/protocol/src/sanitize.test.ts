@@ -1549,7 +1549,7 @@ describe('sanitizeBody — JSON carried inside a body', () => {
       `password=${encodeURIComponent('{"a":1}')}`,
       'password=%3Credacted%3E',
     ],
-    ['raw, cut by an ampersand inside', 'p={"n":"a&b","password":"p4ss"}', `p={"n":"a&${R}`],
+    ['raw, cut by an ampersand inside', 'p={"n":"a&b","password":"p4ss"}', `p=${R}`],
     ['a name alone', 'payload&a=1', 'payload&a=1'],
   ])('treats a form field the same: %s', (_case, body, out) => {
     expect(form(body)).toBe(out);
@@ -1612,5 +1612,152 @@ describe('sanitizeBody — JSON carried inside a body', () => {
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('sanitizeBody — carried JSON, linear scans', () => {
+  it.each([
+    ['separators alone', (n: number) => '&'.repeat(n), 'application/x-www-form-urlencoded'],
+    ['cut fields', (n: number) => 'a={&'.repeat(n / 4), 'application/x-www-form-urlencoded'],
+    ['strings', (n: number) => `{"a":[${'"{",'.repeat(n / 4)}NaN]}`, 'application/json'],
+    ['unmatched quotes', (n: number) => `{${'\\"'.repeat(n / 2)}`, 'application/json'],
+    [
+      'escapes that fail',
+      (n: number) => `p={${'%zz%'.repeat(n / 4)}`,
+      'application/x-www-form-urlencoded',
+    ],
+    ['blanks', (n: number) => `{"a":"{${' '.repeat(n)}"}`, 'application/json'],
+  ])(
+    'stays linear: %s',
+    (_what, build, type) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          sanitizeBody(body, type);
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
+describe('sanitizeBody — carried JSON, what a review found', () => {
+  const R = REDACTED;
+  const secret = JSON.stringify({ password: 'p4ss' });
+  const json = (body: string): string => sanitizeBody(body, 'application/json');
+  const form = (body: string): string => sanitizeBody(body, 'application/x-www-form-urlencoded');
+  const part = (content: string): string =>
+    `--B\r\nContent-Disposition: form-data; name="f"\r\n\r\n${content}\r\n--B--\r\n`;
+  const multipart = (content: string, options?: { creditCards: boolean }): string =>
+    sanitizeBody(part(content), 'multipart/form-data; boundary=B', options);
+
+  it.each([
+    'password:ab&p4ss',
+    'user:bob\npassword: ab&p4ss\nx:1',
+  ])('leaves a colon line in a declared form to the colon pass: %j', (body) => {
+    expect(form(body)).not.toContain('p4ss');
+  });
+
+  it.each([
+    ['a duplicate key', '{"n":{"password":"p4ss"},"n":1}'],
+    ['a duplicate key under an escape', '{"n":{"\\u0074oken":"p4ss"},"n":1}'],
+  ])('does not keep the bytes of %s', (_case, text) => {
+    expect(json(JSON.stringify({ b: text }))).not.toContain('p4ss');
+    expect(form(`f=${encodeURIComponent(text)}`)).not.toContain('p4ss');
+    expect(multipart(text)).not.toContain('p4ss');
+  });
+
+  it.each([
+    'p={"url":"/x?a=1&b=2","password":"p4ss"}',
+    'p={"password":"ab&p4ss"}',
+    'p={"a":"&","password":"p4ss"}&q=1',
+    'p=%7B%22password%22%3A%22p4ss%zz%22%7D',
+    'p=%7B%22password%22:%22p4ss%22,%22rate%22:%225%%22%7D',
+    'p=+{"password":"p4ss","r":"5%"}',
+    'p=%7B%22password%22%3A%22p4ss%22%2C%22r%22%3A%22%ff%22%7D',
+    '%7B%22password%22%3A%22p4ss%22%7D=',
+    `${secret}=1`,
+    `a=1;payload=${secret}`,
+    `a=1\npayload=${secret}`,
+    `payload=${JSON.stringify({ password: 'p4ss' }, null, 2)}`,
+  ])('does not send the secret of the form %j', (body) => {
+    expect(form(body)).not.toContain('p4ss');
+  });
+
+  it('keeps the fields before a cut one', () => {
+    expect(form('a=1&p={"password":"ab&p4ss"}')).toBe(`a=1&p=${R}`);
+  });
+
+  it('keeps what follows unreadable text that names nothing sensitive', () => {
+    expect(form('p={"a":1,}&q=2&r={oops:&s=3')).toBe('p={"a":1,}&q=2&r={oops:&s=3');
+  });
+
+  it.each([
+    'p=%7B%22k%22%3A%22sk%5Flive_abc123def456%22%7D',
+    'p={"card":"4111+1111+1111+1111"}',
+  ])('sees a shape that the form encoding hides: %s', (body) => {
+    const out = sanitizeBody(body, 'application/x-www-form-urlencoded', { creditCards: true });
+    expect(out).toContain('redacted');
+  });
+
+  it.each([
+    ['escaped as \\u0022', '{"b":"{\\u0022password\\u0022:\\u0022p4ss\\u0022}","s":NaN}'],
+    ['single-quoted', `{"b":"{'password':'p4ss'}","s":NaN}`],
+    ['bare', '{"b":"{password:p4ss}","s":NaN}'],
+    ['under a key with an apostrophe', '{"b":"{\\"user\'s password\\":\\"p4ss\\"}","s":NaN}'],
+    ['under a long key', `{"b":"{\\"password_${'x'.repeat(130)}\\":\\"p4ss\\"}","s":NaN}`],
+    ['after an apostrophe', `{x: don't, "b":"{\\u0022password\\u0022:1,p4ss}","s":NaN}`],
+    ['encoded twice', `{"b":"\\u0022{\\u0022password\\u0022:\\u0022p4ss\\u0022}\\u0022","s":NaN}`],
+    ['cut off', '{"b":"{\\u0022password\\u0022:\\u0022p4ss'],
+  ])('redacts an unreadable body with a carried key %s', (_case, body) => {
+    expect(json(body)).not.toContain('p4ss');
+  });
+
+  it.each([
+    '[GET] /auth/token: 404 in 12ms',
+    '[INFO] started, author: Bob',
+    '[2024-01-01] GET /shipping: 200',
+    '"Dune", author: Herbert',
+    '{user} logged in, token: none',
+  ])('leaves ordinary text alone: %s', (text) => {
+    const body = JSON.stringify({ m: text });
+    expect(json(body)).toBe(body);
+    expect(multipart(text)).toBe(part(text));
+  });
+
+  it.each([
+    '[1,{"password":"p4ss",}]',
+    '["a",{password:"p4ss"}]',
+    '[null,{"password":"p4ss",}]',
+  ])('still masks an unreadable list: %s', (text) => {
+    expect(json(JSON.stringify({ a: 1, b: text }))).toBe(JSON.stringify({ a: 1, b: R }));
+  });
+
+  const deep = `${'['.repeat(20000)}${']'.repeat(20000)}`;
+
+  it('masks only a carried value too deep to walk', () => {
+    expect(json(JSON.stringify({ ok: 'keep', b: deep }))).toBe(
+      JSON.stringify({ ok: 'keep', b: R }),
+    );
+  });
+
+  it('never throws on a field too deep to walk', () => {
+    expect(form(`p=${deep}`)).toBe(`p=${R}`);
+    expect(multipart(deep)).toBe(part(R));
+  });
+
+  it('opens a form field and a part two layers deep, and applies the options there', () => {
+    const inner = JSON.stringify({ b: JSON.stringify({ password: 'p4ss', n: 1 }) });
+    const opened = JSON.stringify({ b: JSON.stringify({ password: R, n: 1 }) });
+    expect(form(`f=${inner}`)).toBe(`f=${opened}`);
+    expect(multipart(inner)).toBe(part(opened));
+    const card = JSON.stringify({ c: '4111 1111 1111 1111' });
+    expect(multipart(card, { creditCards: true })).toBe(part(JSON.stringify({ c: R })));
+  });
+
+  it('applies the shape pass to carried text it cannot read', () => {
+    const body = JSON.stringify({ b: '{"k": "AKIAIOSFODNN7EXAMPLE",}' });
+    expect(json(body)).not.toContain('AKIAIOSFODNN7EXAMPLE');
   });
 });
