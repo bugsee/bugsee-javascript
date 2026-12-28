@@ -13,6 +13,17 @@ import {
   useReplacementClock,
 } from './sensitive-replacement';
 
+// The module under test keeps the Map `keys` it finds when it loads, so what counts its calls is put there before the import.
+const keysCalls = vi.hoisted(() => {
+  const real = Map.prototype.keys;
+  const log: { books?: unknown[] } = {};
+  Map.prototype.keys = function (this: Map<unknown, unknown>) {
+    log.books?.push(this);
+    return Reflect.apply(real, this, []) as MapIterator<unknown>;
+  } as typeof real;
+  return log;
+});
+
 // The window clock is driven by hand: `advance(ms)` moves it, nothing else does.
 let tick = 0;
 const empties = (n: number) => Array.from({ length: n }, () => div());
@@ -3468,15 +3479,17 @@ describe('the evicted books give up their oldest without a new iterator per evic
 
   /** Every way of walking a Map from its start. */
   const walks = () => {
+    const keys: unknown[] = [];
+    keysCalls.books = keys;
     const spies = [
       vi.spyOn(Map.prototype, 'entries'),
-      vi.spyOn(Map.prototype, 'keys'),
       vi.spyOn(Map.prototype, 'values'),
       vi.spyOn(Map.prototype, Symbol.iterator),
     ];
     return {
-      count: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+      count: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, keys.length),
       stop: () => {
+        keysCalls.books = undefined;
         for (const spy of spies) spy.mockRestore();
       },
     };
@@ -3500,17 +3513,16 @@ describe('the evicted books give up their oldest without a new iterator per evic
 
   it('each trim takes its own iterators: none is held over to the next call', () => {
     addEach(empties(3000)); // both evicted books are full from here
-    const keys = vi.spyOn(Map.prototype, 'keys');
+    const books: unknown[] = [];
+    keysCalls.books = books;
     try {
       addEach(empties(3000));
-      const ofFullBooks = keys.mock.contexts.filter(
-        (map) => (map as Map<unknown, unknown>).size === 1024,
-      );
-      expect(new Set(ofFullBooks).size).toBe(2);
-      expect(ofFullBooks).toHaveLength(2);
     } finally {
-      keys.mockRestore();
+      keysCalls.books = undefined;
     }
+    const ofFullBooks = books.filter((map) => (map as Map<unknown, unknown>).size === 1024);
+    expect(new Set(ofFullBooks).size).toBe(2);
+    expect(ofFullBooks).toHaveLength(2);
   });
 
   it('empties and input holders pushed out in ONE call each leave oldest first', () => {
@@ -3659,48 +3671,38 @@ describe('the evicted books give up their oldest without a new iterator per evic
     expect(rememberedReplacementCount()).toBe(2000);
   });
 
-  it('a page whose Map keys() hands out a copy still gets the oldest evicted, and no throw', () => {
-    const real = Map.prototype.keys;
-    const keys = vi.spyOn(Map.prototype, 'keys').mockImplementation(function (
-      this: Map<unknown, unknown>,
-    ) {
-      return [...Reflect.apply(real, this, [])][Symbol.iterator]() as MapIterator<unknown>;
-    });
+  type Keys = (this: Map<unknown, unknown>) => Iterable<unknown>;
+  const real = Map.prototype.keys;
+  it.each<[string, Keys]>([
+    [
+      'a copy',
+      function () {
+        return [...Reflect.apply(real, this, [])][Symbol.iterator]();
+      },
+    ],
+    [
+      'an array',
+      function () {
+        return [...Reflect.apply(real, this, [])];
+      },
+    ],
+    ['nothing', () => [][Symbol.iterator]()],
+  ])('a page that later makes Map keys() hand out %s changes nothing about what is evicted', (_name, fake) => {
+    const keys = vi.spyOn(Map.prototype, 'keys').mockImplementation(fake as never);
     const nodes = empties(3000);
+    const parents = nodes.map(() => div());
     const books = watch();
     try {
-      addEach(nodes.slice(0, 1500)); // the copy of an empty book runs out at once
-      addEach(nodes.slice(1500)); // the copy of a full one goes stale as the book moves on
+      addEach(nodes.slice(0, 1500), parents.slice(0, 1500));
+      addEach(nodes.slice(1500), parents.slice(1500));
     } finally {
       books.stop();
       keys.mockRestore();
     }
     expect(places(nodes, books.left)).toEqual(upTo(3000 - 64 - 1024));
-    expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
-  });
-
-  it('a copy of the keys that an inner call has overtaken is not trusted', () => {
-    const real = Map.prototype.keys;
-    addEach(empties(1088)); // `evicted` is full, so the copy taken by the next trim has keys in it
-    const keys = vi.spyOn(Map.prototype, 'keys').mockImplementation(function (
-      this: Map<unknown, unknown>,
-    ) {
-      return [...Reflect.apply(real, this, [])][Symbol.iterator]() as MapIterator<unknown>;
-    });
-    const nodes = empties(2000);
-    const trigger = nodes[200] as Fake;
-    let asked = 0;
-    trigger.querySelector = () => {
-      asked += 1;
-      if (asked === 2) addEach(empties(1500)); // pushes out everything the outer copy still holds
-      return null;
-    };
-    try {
-      expect(() => addEach(nodes)).not.toThrow();
-    } finally {
-      keys.mockRestore();
-    }
-    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(places(parents, books.deleted).filter((place) => place >= 0)).toEqual(
+      upTo(3000 - 64 - 1024 - 1024),
+    );
     expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
   });
 });

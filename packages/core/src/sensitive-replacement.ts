@@ -269,6 +269,7 @@ const inputsIn = (node: unknown): unknown[] => {
 
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
+const mapKeys = MapCtor.prototype.keys;
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
@@ -586,20 +587,13 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
  * since the Map last rebuilt its table, which made a large batch slow (#991). Held, an iterator passes each of them once. Every key
  * it yields is deleted at once, so all it has passed is gone and its next one is the oldest left (a key set again goes to the end).
  * Not kept after the call: an old iterator can keep a rebuilt Map's old table, and the nodes in it, alive.
+ * All of this needs an iterator that follows its Map, so it is taken with `mapKeys`: what a page does to `Map.prototype.keys`
+ * after the SDK loaded has no say.
  */
 interface Oldest {
   evicted: Iterator<unknown>;
   under: Iterator<unknown>;
 }
-
-/**
- * The oldest key of `book`, a book over its bound. A page that made `keys()` hand out a copy leaves `held` run out or behind the
- * book: then it is read afresh.
- */
-const oldestOf = (book: Map<unknown, unknown>, held: Iterator<unknown>): unknown => {
-  const key: unknown = held.next().value;
-  return book.has(key) ? key : book.keys().next().value;
-};
 
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
 const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): void => {
@@ -608,7 +602,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
-  const oldNode = oldestOf(mem.evicted, oldest.evicted);
+  const oldNode = oldest.evicted.next().value;
   const old = mem.evicted.get(oldNode) as Added;
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
@@ -617,7 +611,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(oldestOf(mem.evictedUnder, oldest.under)); // bounded: past this the oldest trace is let go
+      mem.evictedUnder.delete(oldest.under.next().value); // bounded: past this the oldest trace is let go
     }
   }
 };
@@ -637,7 +631,10 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
-  const oldest: Oldest = { evicted: mem.evicted.keys(), under: mem.evictedUnder.keys() };
+  const oldest: Oldest = {
+    evicted: ReflectApply(mapKeys, mem.evicted, []),
+    under: ReflectApply(mapKeys, mem.evictedUnder, []),
+  };
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
   for (const [node, entry] of mem.adds) {
     if (mem.emptyCount <= MAX_REMEMBERED_ADDS) {
