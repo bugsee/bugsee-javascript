@@ -240,7 +240,8 @@ jobs:
   # gives core, capture, protocol, node, browser-utils and bundler-plugin-core a 120 s hang-guard `testTimeout`. Wall-clock checks that remain are load-tolerant by design (same-run baselines, fastest-of-N): core's stack.test.ts, bundler-plugin-core's
   # doctor.hardening and its nested-build test in plugin.real-build.test.ts (fastest of three against a baseline, plus an absolute 10 s bound).
   #
-  # Two jobs, split by package like `coverage` (one ran 7 to 8 minutes): `rest` excludes what `a` takes, so a new package lands there.
+  # Three jobs, split by package like `coverage` (one ran 7 to 8 minutes): `rest` excludes what `a` and `b` take, so a new package
+  # lands there.
   unit-node24:
     name: Unit tests · Node 24 (${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -250,13 +251,14 @@ jobs:
       matrix:
         include:
           - shard: a
+            filter: --filter=@bugsee/bundler-plugin-core --filter=@bugsee/webview
+          - shard: b
             filter: >-
-              --filter=@bugsee/bundler-plugin-core --filter=@bugsee/protocol --filter=@bugsee/capture
-              --filter=@bugsee/webview --filter=@bugsee/browser
+              --filter=@bugsee/protocol --filter=@bugsee/capture --filter=@bugsee/core --filter=@bugsee/browser
           - shard: rest
             filter: >-
-              --filter=!@bugsee/bundler-plugin-core --filter=!@bugsee/protocol --filter=!@bugsee/capture
-              --filter=!@bugsee/webview --filter=!@bugsee/browser
+              --filter=!@bugsee/bundler-plugin-core --filter=!@bugsee/webview --filter=!@bugsee/protocol
+              --filter=!@bugsee/capture --filter=!@bugsee/core --filter=!@bugsee/browser
     steps:
       - uses: actions/checkout@v7
 
@@ -349,6 +351,10 @@ jobs:
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit
+          - shard: instrumentation-serial-10
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
           - shard: instrumentation-parallel-1
             package: '@bugsee/instrumentation-tests'
             args: ''
@@ -366,6 +372,10 @@ jobs:
             args: ''
             browsers: chromium firefox webkit
           - shard: instrumentation-parallel-5
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-parallel-6
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit

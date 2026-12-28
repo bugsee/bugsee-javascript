@@ -316,10 +316,11 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(lane.strategy?.['fail-fast']).toBe(false);
     const shards = lane.strategy?.matrix.include ?? [];
     const parsed = shards.map((s) => parseFilters(s.filter as string));
-    expect(shards.map((s) => s.shard)).toEqual(['a', 'rest']);
-    expect(parsed[0]?.exclude).toEqual([]);
-    expect(parsed[1]?.include).toEqual([]);
-    expect(sorted(parsed[1]?.exclude ?? [])).toEqual(sorted(parsed[0]?.include ?? []));
+    expect(shards.map((s) => s.shard)).toEqual(['a', 'b', 'rest']);
+    const named = parsed.slice(0, 2);
+    for (const shard of named) expect(shard.exclude).toEqual([]);
+    expect(parsed[2]?.include).toEqual([]);
+    expect(sorted(parsed[2]?.exclude ?? [])).toEqual(sorted(named.flatMap((s) => s.include)));
     const selected = shards.flatMap((s) => turboSelects('test', s.filter as string));
     expect(new Set(selected).size, 'turbo runs a package in two shards').toBe(selected.length);
     const all = turboSelects('test', '');

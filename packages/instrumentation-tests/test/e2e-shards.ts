@@ -9,7 +9,7 @@ import times from './e2e-times.json' with { type: 'json' };
 export const WORKERS = 3;
 
 /** Jobs per group. */
-export const GROUPS = { serial: 9, parallel: 5 };
+export const GROUPS = { serial: 10, parallel: 6 };
 
 /** Measured seconds per file, from the job logs; it only balances the shards. A file without an entry counts as DEFAULT_S. */
 export const TIMES: Readonly<Record<string, number>> = times;
@@ -25,7 +25,12 @@ export const SERIAL: Readonly<Record<string, string>> = {
   ...engines('webview-scripted-moves', 'counts masks and rebuilds within fixed windows'),
   'test/instrumentation.node.e2e.ts': 'CPU profile samples and the event-loop hang watchdog',
   'test/instrumentation.bun.e2e.ts': 'CPU profile samples and the event-loop hang watchdog',
-  'test/webview-first-report.browser.e2e.ts': 'what is masked a fixed time after a change',
+  ...Object.fromEntries(
+    ['chromium', 'firefox', 'webkit'].map((e) => [
+      `test/webview-first-report.${e}.browser.e2e.ts`,
+      'what is masked a fixed time after a change',
+    ]),
+  ),
   'test/latch-lifetime.browser.e2e.ts': 'what is still masked a fixed time after a change',
   'test/webview-repeated-secure.browser.e2e.ts': 'counts reports within a window',
   'test/self-profiling.browser.e2e.ts': 'sample gaps and clock anchors',
