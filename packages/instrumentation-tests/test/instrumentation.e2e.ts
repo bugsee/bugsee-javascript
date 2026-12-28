@@ -12,7 +12,7 @@
 // This is the layer the in-process vitest unit tests (which run under node with injected fakes) cannot
 // reach: it proves the assembled SDK actually runs and produces the right wire output on each runtime.
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -520,6 +520,8 @@ describe.each(
     const exits: Array<{ phase: string; exitCode: number | null; stderr: string }> = [];
     let uploadsWhileOffline: number;
     let pendingWhileOffline: string[][]; // staged blobs across every subtree, as `subtree/file`, after each offline launch
+    // Takes a request and never answers: an upload is still in flight when an offline launch exits.
+    let silent: Server;
     let attempts: number[]; // requests each offline launch made of the endpoint that never answers
 
     const pendingBlobs = (): string[] =>
@@ -536,9 +538,8 @@ describe.each(
     beforeAll(async () => {
       collector = await startMockCollector();
       dataDir = mkdtempSync(join(tmpdir(), 'bugsee-mio-'));
-      // Takes a request and never answers: an upload is still in flight when an offline launch exits.
       let requests = 0;
-      const silent = createServer(() => {
+      silent = createServer(() => {
         requests += 1;
       });
       await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
@@ -560,13 +561,13 @@ describe.each(
         attempts.push(requests - before);
         pendingWhileOffline.push(pendingBlobs());
       }
-      silent.closeAllConnections();
-      silent.close();
       uploadsWhileOffline = collector.uploads.length;
       await run('recover');
     }, 300_000); // the seed alone waits out its upload retries (~75 s), then 4 more processes
 
     afterAll(async () => {
+      silent.closeAllConnections(); // the unanswered requests' sockets would hold the server open
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
       await collector.close();
       rmSync(dataDir, { recursive: true, force: true });
     });
