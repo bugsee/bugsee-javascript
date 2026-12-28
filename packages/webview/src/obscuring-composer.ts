@@ -36,6 +36,7 @@ import {
   type SecureWindow,
 } from './obscuring-source';
 import type { SecureArea } from './protocol';
+import { createSecureWatch } from './secure-watch';
 import {
   createShadowTracker,
   getShadowTracker,
@@ -212,6 +213,9 @@ export function createObscuringComposer(opts: {
   onCompose?: (areas: SecureArea[]) => void;
   /** MutationObserver constructor; injectable for tests. */
   mutationObserver?: MutationObserverCtor;
+  /** For the watch over frame elements (#913); injectable for tests. Default the ones of the realm at load. */
+  intersectionObserver?: Parameters<typeof createSecureWatch>[0]['intersectionObserver'];
+  requestAnimationFrame?: Parameters<typeof createSecureWatch>[0]['requestAnimationFrame'];
   /** ResizeObserver constructor / shadow tracker; injectable for tests. */
   resizeObserver?: ResizeObserverCtor;
   shadow?: ShadowTracker;
@@ -899,7 +903,14 @@ export function createObscuringComposer(opts: {
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   let unstamp: (() => void) | undefined;
+  /** The frame elements the last compose() masked that a stylesheet edit could move (#913), with the rects it read: those with
+   *  reported secure areas, and those masked whole that are not still loading. */
+  const seenFrames = new MapCtor<
+    ComposerElement,
+    ReturnType<ComposerElement['getBoundingClientRect']>
+  >();
   const compose = (): SecureArea[] => {
+    seenFrames.clear();
     if (startFailed) {
       // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
       // sub-frame unmasked. Every compose, push and pull answers whole-frame until a start() succeeds.
@@ -940,6 +951,9 @@ export function createObscuringComposer(opts: {
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
       // keyboard-hide signal then over-masks, never under-masks).
       const rect = rectOf(frame);
+      if (areas === COLLAPSED || areas.length > 0) {
+        seenFrames.set(frame, rect); // an iframe with nothing secure costs nothing
+      }
       // a frame placed by a scale / zoom / rotation cannot place its child's coordinates: mask it whole, as a collapsed child (#792)
       const unplaceable = areas.length > 0 && isTransformed(frame, rect, hosts);
       kids[kids.length] = {
@@ -950,10 +964,14 @@ export function createObscuringComposer(opts: {
         inset: contentInset(frame),
       };
     });
-    const addWhole = (el: ComposerElement): void => {
+    const addWhole = (el: ComposerElement, watched = true): void => {
+      const rect = rectOf(el);
+      if (watched) {
+        seenFrames.set(el, rect);
+      }
       kids[kids.length] = {
         areas: [],
-        rect: rectOf(el),
+        rect,
         collapsed: true,
         focus: isActiveElement(el),
         inset: [0, 0],
@@ -971,7 +989,8 @@ export function createObscuringComposer(opts: {
     const whole = wholeUntilReport(list, sandboxed);
     for (let i = 0; i < whole.length; i += 1) {
       if (!reportCovers(whole[i] as ComposerElement, sandboxed)) {
-        addWhole(whole[i] as ComposerElement);
+        const el = whole[i] as ComposerElement;
+        addWhole(el, !isPending(el)); // one still loading is left as it is: nothing is observed during a load
       }
     }
     let total = ownAreas.length + (wholeFrame ? 1 : 0); // the whole-frame rect below is one more area
@@ -1217,6 +1236,41 @@ export function createObscuringComposer(opts: {
     }
   };
 
+  // A stylesheet edit that moves a frame element changes nothing inside its document and leaves no record here (#913, step 2): the
+  // same watch as for fields, over the frame elements. Nothing for a page without such a frame, and nothing while the page loads.
+  let frameWatch: ReturnType<typeof createSecureWatch> | undefined;
+  const loading = (): boolean => {
+    try {
+      const state = (document as unknown as { readyState?: unknown }).readyState;
+      return state === 'loading' || state === 'interactive';
+    } catch {
+      return false;
+    }
+  };
+  const watchFrames = (): void => {
+    if (frameWatch === undefined && seenFrames.size === 0) {
+      return;
+    }
+    if (loading()) {
+      return; // the source recomputes on the window's `load`: the watch starts from that post
+    }
+    frameWatch ??= createSecureWatch({
+      document,
+      busy: () => source.busy(),
+      moved: () => source.moved(),
+      // The end of a scroll's hold: a rule may have moved a frame since its last event, and a pull may have shown that to native
+      // only, so it is posted whatever moved.
+      settled: () => source.moved(),
+      ...(opts.intersectionObserver !== undefined
+        ? { intersectionObserver: opts.intersectionObserver }
+        : {}),
+      ...(opts.requestAnimationFrame !== undefined
+        ? { requestAnimationFrame: opts.requestAnimationFrame }
+        : {}),
+    });
+    frameWatch.sync(seenFrames);
+  };
+
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
   const emit = (): void => {
     if (stopped) {
@@ -1240,6 +1294,7 @@ export function createObscuringComposer(opts: {
     if (stopped) {
       return; // an onError reached from the compose failure stopped the composer: publish nothing after stop() returns
     }
+    watchFrames();
     // the focus baseline is what THIS push claims: a frame focused before it turned masked whole must push again when the focus leaves it
     if (claimsFocus(composed)) {
       rememberFocus();
@@ -1745,6 +1800,7 @@ export function createObscuringComposer(opts: {
       syncAttachments();
     },
     document,
+    onHold: () => frameWatch?.hold(),
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
       ownAreas = areas;
@@ -2129,6 +2185,8 @@ export function createObscuringComposer(opts: {
       }
       detachLoad = undefined;
       childAreas.clear();
+      frameWatch?.stop();
+      seenFrames.clear();
       frameWindows = new WeakSet(); // frame elements are not kept alive by a stopped composer
       windowless = [];
     },
