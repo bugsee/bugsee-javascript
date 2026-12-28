@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFrameSink, FRAME_RING_MAX_AGE_MS, FRAME_SINK_RING } from './frame-sink';
+import { unnestedSink } from './unnested-sink';
 
 const android = (got: string[]) => ({
   BugseeFrame: {
@@ -387,6 +388,29 @@ describe('createFrameSink: the object is taken away or never comes', () => {
     expect(got).toEqual(['2']);
   });
 
+  it('with no timer no round ends: the row waits for the next post', () => {
+    const got: string[] = [];
+    const g: Record<string, unknown> = {};
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    sink.post('1');
+    Object.assign(g, android(got));
+    sink.post('2');
+    expect(got).toEqual(['1', '2']);
+  });
+
+  it('a setTimeout that calls at once ends the round inside the post, which drops that row only', () => {
+    const got: string[] = [];
+    const g: Record<string, unknown> = {
+      setTimeout: (f: () => void) => f(),
+    };
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    sink.post('1');
+    sink.post('2');
+    Object.assign(g, android(got));
+    sink.post('3');
+    expect(got).toEqual(['2', '3']);
+  });
+
   const throwingPost = () => {
     const postMessage = vi.fn(() => {
       throw new Error('gone');
@@ -406,6 +430,24 @@ describe('createFrameSink: the object is taken away or never comes', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     createFrameSink({ global: b.global, transport: 'android', onError }).post('1');
     expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a report dropped because onError is running does not use up the one of the sink', () => {
+    const told: unknown[] = [];
+    const thrower = throwingPost();
+    let sink: ReturnType<typeof createFrameSink>;
+    const onError = unnestedSink((error: unknown) => {
+      told.push((error as Error).message);
+      if (told.length === 1) {
+        sink.post('posted from inside the handler'); // its report is dropped: the handler is running
+      }
+    });
+    sink = createFrameSink({ global: thrower.global, transport: 'android', onError });
+    onError(new Error('unrelated'));
+    sink.post('later');
+    sink.post('later still');
+    expect(thrower.postMessage).toHaveBeenCalledTimes(3);
+    expect(told).toEqual(['unrelated', 'gone']);
   });
 
   it('a throwing look-up and a throwing post of one sink are one report', () => {

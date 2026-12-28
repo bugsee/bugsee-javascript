@@ -1,6 +1,7 @@
 import { guardedSink } from '@bugsee/util';
 import { bindSink } from './pinned-bind';
 import { createSlotList } from './slot-list';
+import { droppedNow } from './unnested-sink';
 
 // The JS-to-native channel of a SUB-FRAME's capture rows (#828): the `BugseeFrame` sink, never `BugseeBridge`.
 //
@@ -61,7 +62,8 @@ export function createFrameSink(opts: {
   let reported = false;
   // One report per sink, whether the look-up or the post throws: the page or a removed native listener can make either throw every time.
   const report = (error: unknown): void => {
-    if (!reported) {
+    // A report that would be dropped (`onError` is running) does not use up the one of the sink.
+    if (!reported && !droppedNow(onError)) {
       reported = true;
       onError?.(error);
     }
@@ -130,6 +132,8 @@ export function createFrameSink(opts: {
       armed = timer(retry, RETRY_MS) !== false;
     } else {
       // The round ended with no object: the held rows go (native may have taken its listener away). A later row starts a new round.
+      // With no timer, or one that throws, no round ends and the rows wait for the next post. A page `setTimeout` that calls at once
+      // ends the round inside that post, which drops the row there and then.
       while (ring.length > 0) {
         ring.removeAt(0);
       }
