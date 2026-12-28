@@ -340,7 +340,8 @@ describe.each(ENGINES)('WebView child frames with no injected script - real $nam
           (window as unknown as { fired: () => boolean }).fired = () => fired;
           f.srcdoc = html.replace('<body', () => `<head>${scripts}</head><body`); // (a function: the code holds `$` patterns)
         },
-        { code: frame.code, html: FIELD_HTML(100, 100) },
+        // (text, so that the new document paints while it loads: until then it is masked whole, the old one having shown a field, #965)
+        { code: frame.code, html: FIELD_HTML(100, 100).replace('</body>', '<p>new</p></body>') },
       );
       await expect
         .poll(() => page.evaluate(() => (window as unknown as { fired: () => boolean }).fired()), {

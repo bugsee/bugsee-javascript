@@ -49,6 +49,7 @@ const compose = (extra: Record<string, unknown> = {}) => {
   const pushed: SecureArea[][] = [];
   const signal = {
     skip: vi.fn(() => out.skipping),
+    out: () => out.skipping,
     clear: vi.fn(() => {
       out.skipping = false;
     }),

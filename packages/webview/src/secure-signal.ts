@@ -13,6 +13,8 @@ const clock = (): number => ReflectApply(pinnedDateNow, Date, []) as number;
 export interface SecureSignal {
   /** Is a signal out, so that this change needs none? A `true` is followed up by re-signals until a pull. */
   skip(): boolean;
+  /** Is a signal unanswered, as far as is known? */
+  out(): boolean;
   /** A `secure` message was handed to the bridge. */
   sent(): void;
   /** Let the next change through: what goes out now does not wait for a pull. */
@@ -98,6 +100,7 @@ export function createSecureSignal(resend: () => void, now: () => number = clock
         return false; // no clock
       }
     },
+    out: () => at !== undefined,
     sent(): void {
       followed = false;
       try {
