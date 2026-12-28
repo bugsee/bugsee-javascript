@@ -124,6 +124,11 @@ import {
   createElectronMainControl,
   type IpcMainControlLike,
 } from './main-control';
+import {
+  exceptionListeners,
+  findElectronErrorListener,
+  installMainErrorDialog,
+} from './main-error-dialog';
 import { createElectronMainReceiver, type IpcMainLike } from './main-receiver';
 import { createElectronNativeCrashSource, createNodeCrashDumpFs } from './native-crash-source';
 import {
@@ -292,6 +297,9 @@ function usableIpcMain(ipcMain: unknown): (IpcMainLike & IpcMainControlLike) | u
     return undefined;
   }
 }
+
+/** How long Electron's error dialog waits for the report when `shutdownTimeoutMs` is not given (node's own default). */
+const DIALOG_FLUSH_TIMEOUT_MS = 3000;
 
 /** Launch Bugsee in the Electron main process: it owns the session and merges all renderers' capture. */
 export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bugsee {
@@ -589,6 +597,13 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
     }
   };
 
+  // Electron's own `uncaughtException` listener, found before the SDK adds any (see `installMainErrorDialog`). The main process
+  // only: in any other Electron process there is no dialog to lose.
+  const proc: object = nodeOptions.process ?? (globalThis as { process?: object }).process ?? {};
+  const electronsListener =
+    (proc as { type?: unknown }).type === 'browser' ? findElectronErrorListener(proc) : undefined;
+  const listenersBefore = electronsListener === undefined ? [] : exceptionListeners(proc);
+
   const { client, internals } = (launch ?? launchCore)(appToken, nodeOptions);
 
   // `internals` is present only on the FIRST launch (the SDK is a per-process singleton); a repeat launch
@@ -795,6 +810,8 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
     });
   }
 
+  let releaseDialog: (() => void) | undefined;
+
   // Tie the renderer-facing lifecycle to the client: stopping the client stops the renderers + removes the
   // IPC listeners; flushing the client flushes the renderers too.
   const stop = client.stop.bind(client);
@@ -804,6 +821,11 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
       // The render-process-gone listener must not outlive the client. Its own guard: a hostile `app` whose remover
       // throws must not skip the rest of the cleanup below.
       releaseGone?.();
+    } catch (error) {
+      reportGuarded(nodeOptions.onError, error);
+    }
+    try {
+      releaseDialog?.();
     } catch (error) {
       reportGuarded(nodeOptions.onError, error);
     }
@@ -831,6 +853,22 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
     control.flush(); // ask renderers to flush too
     return flush(timeout);
   }) as Bugsee['flush'];
+
+  // Only where the SDK itself now listens (it does not with crash detection off): its listeners are what silence the dialog.
+  const sdkListeners =
+    electronsListener === undefined
+      ? []
+      : exceptionListeners(proc).filter((l) => !listenersBefore.includes(l));
+  if (electronsListener !== undefined && sdkListeners.length > 0) {
+    releaseDialog = installMainErrorDialog({
+      proc,
+      listener: electronsListener,
+      sdkListeners,
+      client,
+      timeoutMs: nodeOptions.shutdownTimeoutMs ?? DIALOG_FLUSH_TIMEOUT_MS,
+      ...(nodeOptions.onError !== undefined ? { onError: nodeOptions.onError } : {}),
+    });
+  }
 
   return client;
 }

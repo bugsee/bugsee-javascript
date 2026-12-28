@@ -19,7 +19,7 @@ import {
   electronProcessTrackerFor,
 } from '@bugsee/trackers/electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { launchMain } from './launch-main';
+import { type LaunchMainOptions, launchMain } from './launch-main';
 import type { IpcMainEventLike, IpcMainListener } from './main-receiver';
 import { encodePixelVideo } from './pixel-video-controller';
 import {
@@ -2360,5 +2360,90 @@ describe('launchMain — a gone renderer is forgotten by the control channel', (
     gone?.({}, undefined, { reason: 'killed' });
     void client.flush();
     expect(r.sent).toHaveLength(1);
+  });
+});
+
+describe('launchMain — Electron’s error dialog (#1014)', () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** An Electron main process with the built-in listener, and a node launch that adds a listener of the SDK's own. */
+  function setUp(overrides: { type?: string; catches?: boolean; electrons?: boolean } = {}) {
+    const proc = Object.assign(new EventEmitter(), { type: overrides.type ?? 'browser' });
+    const shown: unknown[] = [];
+    const electrons = (error: unknown): void => {
+      if (proc.listenerCount('uncaughtException') > 1) return;
+      shown.push(error);
+    };
+    electrons.toString = () =>
+      "function(e){process.listenerCount('uncaughtException')>1||t.showErrorBox('A JavaScript error occurred in the main process')}";
+    Object.defineProperty(electrons, 'name', { value: '' });
+    if (overrides.electrons !== false) proc.on('uncaughtException', electrons);
+    const fake = fakeLaunch();
+    const sdks = () => {};
+    const launch = vi.fn((token: string, options: BugseeLaunchOptions) => {
+      if (overrides.catches !== false) proc.on('uncaughtException', sdks);
+      return (fake.launch as unknown as (t: string, o: BugseeLaunchOptions) => unknown)(
+        token,
+        options,
+      );
+    });
+    const start = (options: Partial<LaunchMainOptions> = {}) =>
+      launchMain('tok', {
+        ipcMain: fakeIpcMain().ipcMain,
+        launch: launch as never,
+        process: proc as never,
+        carrier: {},
+        ...options,
+      });
+    return { proc, shown, fake, start };
+  }
+
+  it.each([
+    [{}, 3000],
+    [{ shutdownTimeoutMs: 700 }, 700],
+  ])('shows it once the report is flushed (%o)', async (options, timeout) => {
+    const { proc, shown, fake, start } = setUp();
+    start(options);
+    const error = new Error('boom');
+    proc.emit('uncaughtExceptionMonitor', error);
+    proc.emit('uncaughtException', error);
+    await settle();
+    expect(fake.flush).toHaveBeenCalledWith(timeout);
+    expect(shown).toEqual([error]);
+  });
+
+  const monitors = (proc: EventEmitter) => proc.listenerCount('uncaughtExceptionMonitor');
+
+  it.each<[string, { type?: string; catches?: boolean; electrons?: boolean }]>([
+    ['a utility process', { type: 'utility' }],
+    ['a renderer', { type: 'renderer' }],
+    ['a launch that catches nothing', { catches: false }],
+    ['a process without Electron’s listener', { electrons: false }],
+  ])('watches nothing in %s', (_label, overrides) => {
+    const { proc, start } = setUp(overrides);
+    start();
+    expect(monitors(proc)).toBe(0);
+  });
+
+  it('reports a process that will not let the listener go, and still stops', async () => {
+    const { proc, start, fake } = setUp();
+    const onError = vi.fn();
+    const client = start({ onError });
+    const failure = new Error('no');
+    proc.off = () => {
+      throw failure;
+    };
+    await client.stop();
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(fake.stop).toHaveBeenCalled();
+  });
+
+  it('takes its monitor off when the client stops', async () => {
+    const { proc, start } = setUp();
+    const client = start();
+    expect(monitors(proc)).toBe(1);
+    expect(proc.listenerCount('uncaughtException')).toBe(2); // Electron's and node's: none of ours
+    await client.stop();
+    expect(monitors(proc)).toBe(0);
   });
 });
