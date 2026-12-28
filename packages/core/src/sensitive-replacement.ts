@@ -271,7 +271,8 @@ const inputsIn = (node: unknown): unknown[] => {
 const MapCtor = Map;
 const mapKeys = MapCtor.prototype.keys;
 const mapEntries = MapCtor.prototype.entries;
-const mapNext = new MapCtor().keys().next; // one for every Map iterator, whichever method made it
+// one for every Map iterator, whichever method made it. A page's own `Map` may have no `keys`: that must not stop the SDK loading
+const mapNext = new MapCtor().keys?.().next as Iterator<unknown>['next'];
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([

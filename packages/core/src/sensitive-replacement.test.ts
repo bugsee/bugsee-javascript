@@ -3738,3 +3738,21 @@ describe('the evicted books give up their oldest without a new iterator per evic
     }
   });
 });
+
+describe("the module loads under a page's own Map", () => {
+  it.each([
+    'keys',
+    'entries',
+  ] as const)('one with no %s() method does not fail the load', async (name) => {
+    const real = Object.getOwnPropertyDescriptor(Map.prototype, 'keys') as PropertyDescriptor;
+    const other = Object.getOwnPropertyDescriptor(Map.prototype, name) as PropertyDescriptor;
+    vi.resetModules();
+    Object.defineProperty(Map.prototype, name, { ...other, value: undefined });
+    try {
+      await expect(import('./sensitive-replacement')).resolves.toBeDefined();
+    } finally {
+      Object.defineProperty(Map.prototype, name, name === 'keys' ? real : other);
+      vi.resetModules();
+    }
+  });
+});
