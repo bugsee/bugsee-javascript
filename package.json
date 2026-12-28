@@ -47,12 +47,12 @@
     "@vitest/coverage-v8": "^4.1.12",
     "fast-check": "^4.11.0",
     "madge": "^8.0.0",
-    "rollup": "^5.0.2",
+    "rollup": "^5.2.1",
     "size-limit": "^12.1.0",
     "tsup": "^9.0.0",
     "turbo": "^2.11.14",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12",
-    "vue-tsc": "^3.4.1"
+    "vue-tsc": "^3.4.4"
   }
 }

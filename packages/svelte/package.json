@@ -64,7 +64,7 @@
   },
   "devDependencies": {
     "@bugsee/core": "workspace:*",
-    "@sveltejs/kit": "^3.5.3",
-    "svelte": "^5.61.1"
+    "@sveltejs/kit": "^3.7.0",
+    "svelte": "^5.63.0"
   }
 }
