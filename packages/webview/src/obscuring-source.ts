@@ -263,8 +263,15 @@ export interface ObscuringSource {
   start(): void;
   /** Stop tracking + detach all observers/listeners. */
   stop(): void;
-  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). */
-  invalidate(): void;
+  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). With
+   *  `undelivered`, the last set never reached the other side, so the end of a scroll hold posts it again (#953). */
+  invalidate(undelivered?: boolean): void;
+  /** Post the set if it is not the one last posted. Arms no sample. */
+  refresh(): void;
+  /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
+  busy(): boolean;
+  /** That watch saw a move: post now, then once more a sample later, as for a watched field. */
+  moved(): void;
 }
 
 /** Build the obscuring source over a document (+ optional window) — read-only, never mutates the app's DOM. */
@@ -286,6 +293,8 @@ export function createObscuringSource(opts: {
   shadow?: ShadowTracker;
   /** Where a collection/attach failure is reported. Without it the downgrade is silent. */
   onError?: (error: unknown) => void;
+  /** At every scroll event, before its collection: for a second watch to hold (#953). */
+  onHold?: () => void;
 }): ObscuringSource {
   const { document, window, onChange } = opts;
   const onError = opts.onError;
@@ -312,6 +321,7 @@ export function createObscuringSource(opts: {
    */
   const fail = (error: unknown): void => {
     onError?.(error);
+    sent = undefined; // native may hold the whole frame, or a stale set: the end of a scroll hold posts again (#953)
     if (started && !netted) {
       netted = true;
       lastSig = undefined; // the next good set is posted, whatever it is: that lifts this one
@@ -402,15 +412,17 @@ export function createObscuringSource(opts: {
   let needScan = false;
   // A watched field is no longer where it was posted (#913): post now, then once more a sample later for where it came to rest. While a
   // sample is pending the watch says nothing, so an animation or a scroll costs no read and no post it did not before.
+  const busy = (): boolean => !started || timer !== undefined;
+  const moved = (): void => {
+    refresh();
+    if (started) {
+      arm(); // the post may have stopped the source
+    }
+  };
   const watch = createSecureWatch({
     document,
-    busy: () => !started || timer !== undefined,
-    moved: () => {
-      refresh();
-      if (started) {
-        arm(); // the post may have stopped the source
-      }
-    },
+    busy,
+    moved,
     // Every scroll event posted: only what moved since the last one is news (a style rule, say).
     settled: () => {
       try {
@@ -466,6 +478,7 @@ export function createObscuringSource(opts: {
   const onScroll = (): void => {
     if (started) {
       watch.hold(); // before the collection, which would otherwise re-arm what this scroll holds
+      opts.onHold?.(); // the composer's watch over frame elements, for the same reason
       recompute();
     }
   };
@@ -524,8 +537,14 @@ export function createObscuringSource(opts: {
       netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
       return now;
     },
-    invalidate(): void {
+    busy,
+    moved,
+    refresh,
+    invalidate(undelivered = false): void {
       lastSig = undefined;
+      if (undelivered) {
+        sent = undefined;
+      }
     },
     start(): void {
       if (started) {
