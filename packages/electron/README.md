@@ -69,7 +69,7 @@ Notes for Electron 45 and later:
 
 An unhandled rejection does not end an Electron main process, and the SDK does not change that: it reports the rejection and the app keeps running. When the app has no `unhandledRejection` listener of its own, `process.exitCode` is set to 1, as Electron does without the SDK.
 
-A utility process running `@bugsee/node` is left as Electron has it too. Since Electron 37 it survives an unhandled rejection, with `process.exitCode` set to 1 as above and nothing raised as `uncaughtException`; on Electron 36 and earlier the rejection ends it, or reaches its `uncaughtException` listener, as in Node by default. It ignores `--unhandled-rejections` on its command line on every version. `NODE_OPTIONS` it reads only on Electron 34.4 and later 34.x, 35.1 and later 35.x, and 36.x (an unpackaged app; Electron strips the option in a packaged one). The SDK follows the same rules.
+A utility process running `@bugsee/node` is left as Electron has it too. Since Electron 37 it survives an unhandled rejection, with `process.exitCode` set to 1 as above and nothing raised as `uncaughtException`; on Electron 36 and earlier the rejection ends it, or reaches its `uncaughtException` listener, as in Node by default. It ignores `--unhandled-rejections` on its command line on every version. `NODE_OPTIONS`, before Electron 37, applies as far as Electron leaves it in the process: Electron removes the option in a packaged app, and on macOS before 34.4 and 35.1 in every utility process. The SDK follows the same rules.
 
 ## Native crashes: where the dumps are read from
 

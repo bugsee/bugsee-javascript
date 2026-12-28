@@ -241,7 +241,7 @@ describe('the runtime decides what a rejection does', () => {
   });
 
   // #1013. A utility process never reads the flag from its argv. Since Electron 37 its mode is set natively to
-  // `warn-with-error-code`; before that, some versions read NODE_OPTIONS (measured on the real binaries).
+  // `warn-with-error-code`; before that it applies what NODE_OPTIONS holds (measured on the real binaries).
   describe('an Electron utility process', () => {
     const utility = (version: string | undefined, over: object = {}) => ({
       type: 'utility',
@@ -279,22 +279,18 @@ describe('the runtime decides what a rejection does', () => {
       expect(rejectionIsStrict(source)).toBe(false);
     });
 
+    // Before 37 the runtime applies what is left in NODE_OPTIONS. Electron removes what it will not apply (a packaged app, and every
+    // utility process on macOS before 34.4 and 35.1), so the child's own environment is the answer.
     it.each([
-      ['36.9.5', true],
-      ['36.0.0', true],
-      ['35.7.5', true],
-      ['35.1.0', true],
-      ['35.0.3', false],
-      ['34.5.8', true],
-      ['34.4.0', true],
-      ['34.3.4', false],
-      ['34.0.0', false],
-      ['33.4.11', false],
-      ['30.5.1', false],
-    ])('reads NODE_OPTIONS only where Electron %s does', (version, reads) => {
-      expect(nodeTerminatesOnRejection(utility(version, inEnv('warn')))).toBe(!reads);
-      expect(rejectionSetsExitCode(utility(version, inEnv('warn-with-error-code')))).toBe(reads);
-      expect(rejectionIsStrict(utility(version, inEnv('strict')))).toBe(reads);
+      '36.9.5',
+      '35.0.3',
+      '33.4.11',
+      '30.5.1',
+    ])('follows what NODE_OPTIONS holds in the process before Electron 37: %s', (version) => {
+      expect(nodeTerminatesOnRejection(utility(version, inEnv('warn')))).toBe(false);
+      expect(rejectionSetsExitCode(utility(version, inEnv('warn-with-error-code')))).toBe(true);
+      expect(rejectionIsStrict(utility(version, inEnv('strict')))).toBe(true);
+      expect(nodeTerminatesOnRejection(utility(version, { env: { NODE_OPTIONS: '' } }))).toBe(true);
     });
 
     it.each([
