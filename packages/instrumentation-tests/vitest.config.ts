@@ -5,7 +5,7 @@ import { shardOf } from './test/e2e-shards.ts';
 // In CI each instrumentation job names its shard (test/e2e-shards.ts). Without one, everything runs, one file after another.
 const shard = shardOf(
   process.env.E2E_SHARD,
-  readdirSync(new URL('./test/', import.meta.url))
+  (readdirSync(new URL('./test/', import.meta.url), { recursive: true }) as string[])
     .filter((f) => f.endsWith('.e2e.ts'))
     .map((f) => `test/${f}`),
 );

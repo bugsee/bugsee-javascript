@@ -16,10 +16,12 @@ import {
 import { sliceOfFile } from './slice';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const files = (readdirSync(join(root, 'test')) as string[])
-  .filter((f) => f.endsWith('.e2e.ts'))
-  .map((f) => `test/${f}`)
-  .sort();
+// every depth, as the unsharded run's `test/**/*.e2e.ts` does
+const all = (readdirSync(join(root, 'test'), { recursive: true }) as string[]).map(
+  (f) => `test/${f}`,
+);
+const files = all.filter((f) => f.endsWith('.e2e.ts')).sort();
+const read = (f: string): string => readFileSync(join(root, f), 'utf8');
 
 describe('the e2e shard plan', () => {
   const plan = planShards(files, TIMES);
@@ -66,19 +68,19 @@ describe('the e2e shard plan', () => {
     for (const file of Object.keys(AMPLE)) expect(file in SERIAL, file).toBe(false);
   });
 
-  // A new file that reads a clock or bounds a number from above must say where it belongs: beside others it can fail on load.
-  it('every file with a clock or an upper bound is listed as serial or as having ample room', () => {
-    const read = (f: string): string => readFileSync(join(root, f), 'utf8');
+  // A new file that reads a clock, waits a fixed time or bounds a number from above must say where it belongs: beside others
+  // it can fail on load, or pass without having seen what it waits for.
+  it('every file with a clock, a fixed wait or an upper bound is listed as serial or as having ample room', () => {
     // a split file is one import of its suite: the suite is what holds the assertions
     const source = (f: string): string =>
       read(f) +
       [...read(f).matchAll(/import '\.\/([\w.-]+\.suite)';/g)]
         .map((m) => read(`test/${m[1]}.ts`))
         .join('');
-    const bounded = files.filter((f) =>
-      /performance\.now\(\)|Date\.now\(\)\s*-|toBeLessThan/.test(source(f)),
-    );
-    expect(bounded.length).toBeGreaterThan(5);
+    const timed =
+      /performance\.now\(\)|Date\.now\(\)\s*-|toBeLessThan|waitForTimeout\(|\bsleep\(|\bsettle\(|\bwait\(\d|\bdelay\(|setTimeout\(\s*\w+\s*,\s*[\d_]+\s*\)/;
+    const bounded = files.filter((f) => timed.test(source(f)));
+    expect(bounded.length).toBeGreaterThan(50);
     for (const file of bounded)
       expect(file in SERIAL || file in AMPLE, `${file}: add it to SERIAL or AMPLE`).toBe(true);
   });
@@ -104,5 +106,41 @@ describe('a suite split into one file per engine or runtime', () => {
   it('refuses a file name that selects nothing, rather than running no tests', () => {
     expect(() => sliceOfFile(items, '/r/test/a.browser.e2e.ts')).toThrow(/names none of/);
     expect(() => sliceOfFile(items, undefined)).toThrow(/names none of/);
+  });
+});
+
+describe('the files of a split suite', () => {
+  const engines = ['chromium', 'firefox', 'webkit'];
+  const SUITES: Record<string, { slices: string[]; suffix: string }> = {
+    instrumentation: { slices: ['bun', 'node'], suffix: '' },
+    'marker-journal-recovery': { slices: engines, suffix: '.browser' },
+    'webview-first-report': { slices: engines, suffix: '.browser' },
+    'webview-page-tampering': { slices: engines, suffix: '.browser' },
+    'webview-scripted-moves': { slices: engines, suffix: '.browser' },
+  };
+
+  it('every suite has one file per engine or runtime, and each file imports its own suite only', () => {
+    const suites = all.filter((f) => f.endsWith('.suite.ts')).sort();
+    expect(suites).toEqual(
+      Object.keys(SUITES)
+        .map((s) => `test/${s}.suite.ts`)
+        .sort(),
+    );
+    const expected = new Map<string, string>();
+    for (const [name, { slices, suffix }] of Object.entries(SUITES)) {
+      const listed = [
+        ...read(`test/${name}.suite.ts`).matchAll(/name: '(Chromium|Firefox|WebKit)'/g),
+      ];
+      if (listed.length > 0)
+        expect(
+          [...new Set(listed.map((m) => (m[1] as string).toLowerCase()))].sort(),
+          name,
+        ).toEqual(slices);
+      for (const slice of slices) expected.set(`test/${name}.${slice}${suffix}.e2e.ts`, name);
+    }
+    const importing = files.filter((f) => /^import '[^']*\.suite';$/m.test(read(f)));
+    expect(importing).toEqual([...expected.keys()].sort());
+    for (const [file, name] of expected)
+      expect(read(file).match(/^import .*$/gm), file).toEqual([`import './${name}.suite';`]);
   });
 });
