@@ -176,6 +176,24 @@ Not on the wire from a frame: `hello`, `control`, `secure`, `report`, `batch`, `
 
 Native may negotiate 1 when it does not know 2; the top-frame kinds are unchanged apart from `b`, and native that negotiated 1 parses them as before.
 
+### 3.4 Several rows in one message (#915)
+
+**Why.** Each message costs the host about 0.9 ms of main thread on the measured Android phone, nearly all of it platform. A page with 20 iframes making 400 requests posts 1,200 `frame` messages; with a 50 ms window 281, with 100 ms 217 (desktop Chromium, synthetic page). Holding with no delay (same task) gives 880, so the window is what helps.
+
+**Opt-in.** `capture.frameBatchMs`, 1 to 250 (50 suggested). Absent or 0: the `frame` messages of 3.3, byte for byte. Native passes it only when it reads `frames`, so `b` stays 2.
+
+**Wire.** `{"b":2,"k":"frames","f":..,"t":"network","o":..,"at":..,"end":true,"e":[{"s":..,"ts":..,"mono":..,"red":..,"p":{..}},..]}`. The shared members once; 1 to 64 rows, at most 200,000 UTF-16 units, in send order. `at` is `performance.now()` at posting; a `resource` row takes its age from `at`. `end` is true when some row ends a request (`complete`, `error`, `abort`, `close`), absent otherwise, and before `e`. **`f`, `at` and `end` are the frame's own claims and carry no trust**: `end` may choose a priority, never lift a limit.
+
+**Flush.** After the window; when the next row would exceed a limit; right after an `error` row or a `status` of 400 or higher (itself included), since native may open a report on it; on `pagehide`; when the document becomes hidden; on `stop`; and, if the timer never fired, with the first row after the window.
+
+**Not held** (plain `frame`): while the document is hidden (timers slow to about 1 s and iOS would lose the row) or after `pagehide` until `pageshow`; without a usable `setTimeout`; a row or pair over 200,000 units; and while `BugseeFrame` is not attached. The last one is why the sink's pre-attach ring still holds single rows: it counts 64 rows and ages each by its own time, and a list in it would carry an `at` from before the wait. Once attached the sink stays pinned, so a held list never meets a missing sink. `setTimeout` is taken at capture start, before page scripts.
+
+**Unchanged:** admission, the per-row ceiling and `s` are decided per row before it is listed. The sink carries no nonce and nothing about masking.
+
+**Accepted loss.** Rows still held are lost with the renderer, and a report native starts does not have them: at most the window. The frame has no channel from native, so there is no flush on request.
+
+**Native.** Parse `frames` and contain a bad element; apply age, budgets, `s` and row minimums per element; limits applied before parsing count one message, so keep a row cap and a character cap; a text search for the first `"type":"` sees only the first row, so use `end`.
+
 ## 4. Interaction with the sub-frame masking path (secure bubble, #784, #785)
 
 - Masking is unchanged and independent: `frame.ts` still starts the composer first and stays fail-closed; the capture start happens after it, in its own `neverThrow`, so a capture failure can never stop or delay masking, and `stop()` of capture never stops masking (the only stop is the owner handle's, as today, `frame.ts:111-124`).

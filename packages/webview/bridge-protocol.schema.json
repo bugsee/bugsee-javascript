@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://bugsee.com/schemas/webview-bridge-protocol/v1.json",
   "title": "Bugsee WebView Bridge Protocol v1",
-  "description": "The versioned JSON envelope crossing the WebView boundary (docs/design/webview-bridge.md §6). This schema document's own version (`$id`, title) is separate from the protocol number `b`, which is now 2 (the `frame` kind requires `b` >= 2). JS->native kinds: hello | entry | batch | report | secure | blackout | bye, and `frame` (from a sub-frame only, on its own sink). native->JS kind: control. Every message carries `b` (protocol version). `p` is the per-kind payload INLINE as a JSON value (an object for entry/report, an array for secure) — the JS host splices the already-serialized payload in verbatim (serialize once), so native does exactly ONE JSON.parse of the whole message (no nested/second parse). Receivers MUST ignore unknown fields/kinds (forward-compatible); this schema validates that the SDK EMITS well-formed messages (hence additionalProperties:false on the emitter side).",
+  "description": "The versioned JSON envelope crossing the WebView boundary (docs/design/webview-bridge.md §6). This schema document's own version (`$id`, title) is separate from the protocol number `b`, which is now 2 (the `frame` kind requires `b` >= 2). JS->native kinds: hello | entry | batch | report | secure | blackout | bye, and `frame` / `frames` (from a sub-frame only, on its own sink; `frames` only where native asked for it). native->JS kind: control. Every message carries `b` (protocol version). `p` is the per-kind payload INLINE as a JSON value (an object for entry/report, an array for secure) — the JS host splices the already-serialized payload in verbatim (serialize once), so native does exactly ONE JSON.parse of the whole message (no nested/second parse). Receivers MUST ignore unknown fields/kinds (forward-compatible); this schema validates that the SDK EMITS well-formed messages (hence additionalProperties:false on the emitter side).",
   "definitions": {
     "traceRef": {
       "type": "object",
@@ -397,6 +397,38 @@
       "required": ["type", "top", "left", "bottom", "right"],
       "additionalProperties": false
     },
+    "frames": {
+      "type": "object",
+      "description": "JS->native, from a SUB-FRAME only (#915): several `network` rows of one iframe in one message, on the `BugseeFrame` sink, sent only when native passed `capture.frameBatchMs`. Everything said of `frame` holds. The shared members are stated once; `e` holds the rows in send order (`s` rising), 1 to 64 of them and at most 200,000 UTF-16 units; the two rows of a sub-resource are always in the same message. `at` is the frame's `performance.now()` at posting (the clock of `mono` and `o`): a row waited `at - mono` ms, and a `resource` row takes its age from `at`, not `mono`. `end` is present (true) when some row's `type` is complete, error, abort or close; it precedes `e` so it can be read before parsing. `f`, `at` and `end` are the frame's own claims and carry no trust: `end` may choose a priority, never lift a limit. Every per-row rule (age by `ts`, budgets, `s`) applies to each element.",
+      "properties": {
+        "b": { "type": "integer", "minimum": 2 },
+        "k": { "const": "frames" },
+        "f": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "t": { "const": "network" },
+        "o": { "type": "number" },
+        "at": { "type": "number" },
+        "end": { "const": true },
+        "e": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "s": { "type": "integer", "minimum": 0 },
+              "ts": { "type": "number" },
+              "mono": { "type": "number" },
+              "red": { "type": "boolean" },
+              "p": { "type": "object" }
+            },
+            "required": ["s", "ts", "mono", "red", "p"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["b", "k", "f", "t", "o", "at", "e"],
+      "additionalProperties": false
+    },
     "frame": {
       "type": "object",
       "description": "JS->native, from a SUB-FRAME only (#828): one `network` row captured inside an iframe, on the distinct `BugseeFrame` sink (never `BugseeBridge`). It carries NO nonce: the frame script is never given one. Native authenticates it by the platform's frame info (it must NOT be the main frame; the sender's origin is the platform's) and accepts only `t: \"network\"`. `f` is a random per-document id, self-declared and used for collision avoidance only; `s` is the frame's own sequence. `red` is advisory: native runs its own redaction on every frame row. `p` is the entry's `network` payload INLINE (a {timestamp,data} object).",
@@ -467,6 +499,9 @@
     },
     {
       "$ref": "#/definitions/frame"
+    },
+    {
+      "$ref": "#/definitions/frames"
     }
   ]
 }

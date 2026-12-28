@@ -45,6 +45,7 @@ export type BridgeMessageKind =
   | 'report'
   | 'secure'
   | 'frame'
+  | 'frames'
   | 'blackout'
   | 'control'
   | 'bye';
@@ -443,9 +444,37 @@ function bare(message: object): object {
  * an inline value. Only the small primitive envelope goes through `JSON.stringify` (escape-safe, cannot throw on
  * the payload); the pre-validated payload bytes are appended raw.
  */
-function spliceRawPayload(
-  message: EntryMessage | ReportMessage | SecureMessage | FrameMessage,
+/** One element of a `frames` list (#915): what a row does not share with the others, its payload last and verbatim. */
+export function encodeFrameRow({ s, ts, mono, red, p }: FrameMessage): string {
+  return spliceRawPayload({ s, ts, mono, red, p });
+}
+
+/**
+ * Several rows of one frame in one message (#915). `rows` are {@link encodeFrameRow} texts joined by commas, at least one. `at` is the
+ * frame's `performance.now()` at posting; `end` says that some row ends a request. It goes before `e`, so a receiver can read it unparsed.
+ */
+export function encodeFrameList(
+  frameId: string,
+  timeOrigin: number,
+  at: number,
+  end: boolean,
+  rows: string,
 ): string {
+  const head = jsonStringify(
+    bare({
+      b: PROTOCOL_VERSION,
+      k: 'frames',
+      f: frameId,
+      t: 'network',
+      o: timeOrigin,
+      at,
+      end: end || undefined,
+    }),
+  );
+  return `${ReflectApply(StringPrototypeSlice, head, [0, -1]) as string},"e":[${rows}]}`;
+}
+
+function spliceRawPayload<T extends { readonly p: string }>(message: T): string {
   const { p, ...envelope } = message;
   const head = jsonStringify(bare(envelope));
   return `${ReflectApply(StringPrototypeSlice, head, [0, -1]) as string},"p":${p}}`;
