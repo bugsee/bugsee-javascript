@@ -3510,6 +3510,17 @@ describe('the evicted books give up their oldest without a new iterator per evic
     expect(rememberedReplacementCount()).toBe(kept + 1024 + 1024);
   });
 
+  it('a batch that overflows neither evicted book takes no iterator over one', () => {
+    const books: unknown[] = [];
+    walkCalls.books = books;
+    try {
+      addEach(empties(1000)); // past the cap on `adds`, not past the one on `evicted`
+    } finally {
+      walkCalls.books = undefined;
+    }
+    expect(books.filter((map) => (map as Map<unknown, unknown>).size > 0)).toEqual([]);
+  });
+
   it('each trim takes its own iterators: none is held over to the next call', () => {
     addEach(empties(3000)); // both evicted books are full from here
     const books: unknown[] = [];
@@ -3739,20 +3750,141 @@ describe('the evicted books give up their oldest without a new iterator per evic
   });
 });
 
-describe("the module loads under a page's own Map", () => {
-  it.each([
-    'keys',
-    'entries',
-  ] as const)('one with no %s() method does not fail the load', async (name) => {
-    const real = Object.getOwnPropertyDescriptor(Map.prototype, 'keys') as PropertyDescriptor;
-    const other = Object.getOwnPropertyDescriptor(Map.prototype, name) as PropertyDescriptor;
+describe('a page Map that was there before the SDK loaded (#991)', () => {
+  const NativeMap = Map;
+  type Walk = () => unknown;
+  /** A walk of the page's own: each iterator carries its OWN `next`, bound to the Map it was made from. */
+  const closure = (walk: Walk): Walk =>
+    function (this: Map<unknown, unknown>) {
+      const real = Reflect.apply(walk, this, []) as Iterator<unknown>;
+      return { next: () => real.next(), [Symbol.iterator]: () => real };
+    };
+  const snapshot = (walk: Walk): Walk =>
+    function (this: Map<unknown, unknown>) {
+      return [...(Reflect.apply(walk, this, []) as Iterable<unknown>)][Symbol.iterator]();
+    };
+  const pageMap = (changes: Record<string, Walk | undefined>): MapConstructor => {
+    class PageMap<K, V> extends NativeMap<K, V> {}
+    for (const [name, value] of Object.entries(changes)) {
+      Object.defineProperty(PageMap.prototype, name, { value, writable: true, configurable: true });
+    }
+    return PageMap as MapConstructor;
+  };
+  const keys = NativeMap.prototype.keys as Walk;
+  const entries = NativeMap.prototype.entries as Walk;
+  /** Follows what is added, one shared `next` and all, but still hands out what was deleted before it got there. */
+  const keepsDeleted = ((): Walk => {
+    type Held = { map: Map<unknown, unknown>; log: [unknown, unknown][]; at: number };
+    const read = (map: Map<unknown, unknown>) => [
+      ...(Reflect.apply(entries, map, []) as Iterable<[unknown, unknown]>),
+    ];
+    const proto = {
+      next(this: Held) {
+        for (const entry of read(this.map)) {
+          if (!this.log.some(([key]) => key === entry[0])) this.log.push(entry);
+        }
+        const value = this.log[this.at];
+        this.at += 1;
+        return { value, done: value === undefined };
+      },
+    };
+    return function (this: Map<unknown, unknown>) {
+      return Object.assign(Object.create(proto) as object, { map: this, log: read(this), at: 0 });
+    };
+  })();
+  const load = async (PageMap: MapConstructor) => {
     vi.resetModules();
-    Object.defineProperty(Map.prototype, name, { ...other, value: undefined });
+    vi.stubGlobal('Map', PageMap);
     try {
-      await expect(import('./sensitive-replacement')).resolves.toBeDefined();
+      return await import('./sensitive-replacement');
     } finally {
-      Object.defineProperty(Map.prototype, name, name === 'keys' ? real : other);
+      vi.unstubAllGlobals();
       vi.resetModules();
     }
+  };
+
+  /** One shared `next` that counts its place in the Map as it is now: a delete behind it makes it skip an entry. */
+  const countsItsPlace = ((): Walk => {
+    const proto = {
+      next(this: { map: Map<unknown, unknown>; at: number }) {
+        const value = [...(Reflect.apply(entries, this.map, []) as Iterable<unknown>)][this.at];
+        this.at += 1;
+        return { value, done: value === undefined };
+      },
+    };
+    return function (this: Map<unknown, unknown>) {
+      return Object.assign(Object.create(proto) as object, { map: this, at: 0 });
+    };
+  })();
+
+  it.each<[string, Record<string, Walk | undefined>]>([
+    ['iterators with their own next', { keys: closure(keys), entries: closure(entries) }],
+    ['entries() with its own next, keys() native', { entries: closure(entries) }],
+    ['walks that hand out a copy', { keys: snapshot(keys), entries: snapshot(entries) }],
+    ['no entries()', { entries: undefined }],
+    ['entries() handing out an array', { entries: () => [] }],
+    ['a walk that hands out deleted entries', { entries: keepsDeleted }],
+    ['a walk that counts its place', { entries: countsItsPlace }],
+  ])('%s: nothing throws and the oldest are still the ones evicted', async (_name, changes) => {
+    const page = await load(pageMap(changes));
+    const nodes = Array.from({ length: 3000 }, () => div());
+    const parents = nodes.map(() => div());
+    const adds = (from: number, to: number) =>
+      nodes.slice(from, to).map((node, i) => addition(parents[from + i], node));
+    const seen = new NativeMap<unknown, number>();
+    const departures: unknown[] = [];
+    const remove = NativeMap.prototype.delete;
+    const spy = vi.spyOn(NativeMap.prototype, 'delete').mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key,
+    ) {
+      const removed: boolean = Reflect.apply(remove, this, [key]);
+      // a node is deleted from `adds` first: its second departure is the one out of `evicted`
+      if (removed) {
+        const times = seen.get(key) ?? 0;
+        seen.set(key, times + 1);
+        if (times === 1) departures.push(key);
+      }
+      return removed;
+    });
+    try {
+      page.latchSensitiveReplacements(adds(0, 10)); // far below every cap
+      expect(page.rememberedReplacementCount()).toBe(10);
+      page.latchSensitiveReplacements(adds(10, 1500));
+      page.latchSensitiveReplacements(adds(1500, 3000));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(departures.map((node) => nodes.indexOf(node as Fake))).toEqual(
+      Array.from({ length: 3000 - 64 - 1024 }, (_, i) => i),
+    );
+    expect(page.rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+  });
+
+  it('a walk that keeps deleted entries is not held: a call from inside an eviction deletes ahead of it', async () => {
+    const page = await load(pageMap({ entries: keepsDeleted }));
+    const old = Array.from({ length: 1088 }, () => div()); // `evicted` is full
+    page.latchSensitiveReplacements([addition(div(), ...old)]);
+    const nodes = Array.from({ length: 200 }, () => div());
+    const trigger = nodes[100] as Fake;
+    let asked = 0;
+    trigger.querySelector = () => {
+      asked += 1;
+      // the oldest ten of `evicted` at this point are added again, which deletes them from it
+      if (asked === 2) page.latchSensitiveReplacements([addition(div(), ...old.slice(37, 47))]);
+      return null;
+    };
+    expect(() => page.latchSensitiveReplacements([addition(div(), ...nodes)])).not.toThrow();
+    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(page.rememberedReplacementCount()).toBe(64 + 1024 + 1); // as a fresh walk per eviction leaves it
+  });
+
+  // (without keys() no call gets through, before #991 as after it: the latch walks its books with it on every batch)
+  it.each<[string, Record<string, Walk | undefined>]>([
+    ['no keys()', { keys: undefined }],
+    ['keys() answering nothing', { keys: () => undefined }],
+    ['no entries()', { entries: undefined }],
+  ])('a page Map with %s does not fail the load', async (_name, changes) => {
+    await expect(load(pageMap(changes))).resolves.toBeDefined();
   });
 });

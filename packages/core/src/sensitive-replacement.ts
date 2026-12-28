@@ -269,10 +269,32 @@ const inputsIn = (node: unknown): unknown[] => {
 
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
-const mapKeys = MapCtor.prototype.keys;
 const mapEntries = MapCtor.prototype.entries;
-// one for every Map iterator, whichever method made it. A page's own `Map` may have no `keys`: that must not stop the SDK loading
-const mapNext = new MapCtor().keys?.().next as Iterator<unknown>['next'];
+/**
+ * The `next` of a Map iterator, kept at load for the iterators `trim` holds (see Oldest), or undefined when the Map that was there
+ * then does not answer as a held iterator needs: each call the next entry left, past what was deleted, reaching what was added.
+ */
+const heldNext = ((): Iterator<unknown>['next'] | undefined => {
+  try {
+    const next = new MapCtor().entries().next; // of an empty Map's: it has to read the iterator it is applied to
+    const map = new MapCtor<number, number>();
+    map.set(1, 1);
+    map.set(0, 0);
+    map.set(2, 2);
+    const held = ReflectApply(mapEntries, map, []);
+    map.delete(0); // ahead of the iterator: it must be passed over
+    for (let key = 1; key < 4; key += 1) {
+      if ((ReflectApply(next, held, []).value as number[])[0] !== key) {
+        return undefined;
+      }
+      map.delete(key);
+      map.set(3, 3);
+    }
+    return next;
+  } catch {
+    return undefined;
+  }
+})();
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
@@ -586,18 +608,23 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
 };
 
 /**
- * Where the oldest of each evicted book is read, for one `trim` call. A fresh iterator per eviction steps over every entry deleted
- * since the Map last rebuilt its table, which made a large batch slow (#991). Held, an iterator passes each of them once. Every key
- * it yields is deleted at once, so all it has passed is gone and its next one is the oldest left (a key set again goes to the end).
- * Not kept after the call: an old iterator can keep a rebuilt Map's old table, and the nodes in it, alive.
- * All of this needs an iterator that follows its Map one entry at a time, so it is made and stepped with `mapKeys`, `mapEntries`
- * and `mapNext`: what a page does to those after the SDK loaded has no say. `evicted` is read with its entry, so no `get` can fail
- * to find it.
+ * Where the oldest of each evicted book is read, for one `trim` call, made at the call's first overflow of that book. A fresh
+ * iterator per eviction steps over every entry deleted since the Map last rebuilt its table, which made a large batch slow (#991).
+ * Held, an iterator passes each of them once. Every key it yields is deleted at once, so all it has passed is gone and its next one
+ * is the oldest left (a key set again goes to the end). Not kept after the call: an old iterator can keep a rebuilt Map's old table,
+ * and the nodes in it, alive. It is made and stepped with `mapEntries` and `heldNext`, so what a page does to those after the SDK
+ * loaded has no say. Without `heldNext` each eviction reads the book from its start again.
  */
-interface Oldest {
-  evicted: Iterator<[unknown, Added]>;
-  under: Iterator<unknown>;
-}
+type Oldest = { [book in 'evicted' | 'evictedUnder']?: Iterator<[unknown, unknown]> };
+
+/** The oldest [key, value] of `mem[book]`, a book over its bound. */
+const oldestOf = (mem: Memory, book: keyof Oldest, oldest: Oldest): [unknown, unknown] => {
+  if (heldNext === undefined) {
+    return mem[book][Symbol.iterator]().next().value as [unknown, unknown];
+  }
+  oldest[book] ??= ReflectApply(mapEntries, mem[book], []) as Iterator<[unknown, unknown]>;
+  return ReflectApply(heldNext, oldest[book], []).value as [unknown, unknown];
+};
 
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
 const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): void => {
@@ -606,7 +633,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
-  const [oldNode, old] = ReflectApply(mapNext, oldest.evicted, []).value as [unknown, Added];
+  const [oldNode, old] = oldestOf(mem, 'evicted', oldest) as [unknown, Added];
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
   if (under !== undefined && under !== null) {
@@ -614,7 +641,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(ReflectApply(mapNext, oldest.under, []).value); // bounded: past this the oldest trace is let go
+      mem.evictedUnder.delete(oldestOf(mem, 'evictedUnder', oldest)[0]); // bounded: past this the oldest trace is let go
     }
   }
 };
@@ -634,10 +661,7 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
-  const oldest: Oldest = {
-    evicted: ReflectApply(mapEntries, mem.evicted, []),
-    under: ReflectApply(mapKeys, mem.evictedUnder, []),
-  };
+  const oldest: Oldest = {};
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
   for (const [node, entry] of mem.adds) {
     if (mem.emptyCount <= MAX_REMEMBERED_ADDS) {
