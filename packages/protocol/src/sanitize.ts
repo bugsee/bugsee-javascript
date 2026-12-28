@@ -264,9 +264,11 @@ const ANY_KEY =
   /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
 /** A value the pair pass replaces whole (or none) and the blanks after it. It always matches, so nothing is retried. */
 const FLAT_VALUE = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*/y;
-/** What may follow such a value: the end, a closing bracket or the next pair. */
-const AFTER_VALUE =
-  /$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:)/y;
+/** What may follow such a value: the end, a closing bracket or a comma, and the blanks after the comma. */
+const AFTER_VALUE = /$|[}\]]|,\s*/y;
+/** The next pair's key and the blanks after it. It always matches (a string may lack its end), so nothing is retried. */
+const NEXT_KEY = /(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[A-Za-z_$][\w$]*)?\s*/y;
+
 /** An escape, a quote with the colon behind it if there is one, or a run of key characters longer than {@link ANY_KEY} reads. */
 const LONG_KEY_PART = /\\[\s\S]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
 
@@ -306,7 +308,18 @@ function endsFlat(body: string, at: number): boolean {
   FLAT_VALUE.lastIndex = at;
   FLAT_VALUE.test(body);
   AFTER_VALUE.lastIndex = FLAT_VALUE.lastIndex;
-  return AFTER_VALUE.test(body);
+  const after = AFTER_VALUE.exec(body);
+  if (after === null) {
+    return false;
+  }
+  const next = AFTER_VALUE.lastIndex;
+  if (after[0][0] !== ',' || next === body.length || body[next] === '}' || body[next] === ']') {
+    return true;
+  }
+  NEXT_KEY.lastIndex = next;
+  NEXT_KEY.test(body);
+  // (something was read as a key, and its colon follows: a string that lacks its end runs to the end of the body)
+  return NEXT_KEY.lastIndex > next && body[NEXT_KEY.lastIndex] === ':';
 }
 
 /**

@@ -1282,6 +1282,30 @@ describe('sanitizeBody — unparseable JSON, very long keys', () => {
   });
 });
 
+describe('sanitizeBody — unparseable JSON, what follows a value', () => {
+  it.each([
+    '{"password":"p4ss",}',
+    '{"password":"p4ss", }',
+    '{"password":"p4ss",\n]',
+    '{"password":"p4ss", "a" : 1,}',
+    "{'password':'p4ss', 'a':1,}",
+    '{password:"p4ss", a_$1 :1,}',
+  ])('masks the value alone: %s', (body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(body.replace('p4ss', REDACTED));
+  });
+
+  it.each([
+    '{"password":"p4ss" x}',
+    '{"password":"p4ss", x}',
+    '{"password":"p4ss", "a" 1}',
+    '{"password":"p4ss", : 1}',
+    '{"password":"p4ss", "unended:',
+    '{"password":"p4ss", "a\\',
+  ])('redacts the whole body: %s', (body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+});
+
 describe('sanitizeBody — unparseable JSON, linear scans', () => {
   it.each([
     ['quotes and colons', (n: number) => `{${'":'.repeat(n / 2)}`],
@@ -1289,6 +1313,7 @@ describe('sanitizeBody — unparseable JSON, linear scans', () => {
     ['long words', (n: number) => `{${`${'w'.repeat(200)} `.repeat(n / 200)}`],
     ['blanks after a quote', (n: number) => `{"a"${' '.repeat(n)}`],
     ['a long unquoted value', (n: number) => `{,password:${'!'.repeat(n)}`],
+    ['escaped quotes after a comma', (n: number) => `{"password":1,"${'\\"'.repeat(n / 2)}`],
   ])(
     'stays linear: %s',
     (_what, build) => {
