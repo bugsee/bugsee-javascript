@@ -196,6 +196,9 @@ async function finishSubtree(
   const ownQueueSkip = await options.reconcileOwnQueue?.(markers);
 
   if (options.bundlesOnly === true) {
+    if (ownQueueSkip !== undefined && ownQueueSkip.size > 0 && !isCleanlyStopped(sub)) {
+      signalCrashEvidence(); // an injected queue holds this sibling's incident: taken now
+    }
     if (bundleStore.list().length === 0 && markers.list().length === 0 && !hasCrashpadMarker(sub)) {
       remove(sub);
     }
@@ -315,16 +318,6 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
         continue;
       }
       const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
-      // Nothing here for a bundles-only launch to send: no claim, so a launch that recovers capture is not held off. (An injected
-      // queue may hold this sibling's bundles: its markers are needed to reconcile them.)
-      if (
-        options.bundlesOnly === true &&
-        options.reconcileOwnQueue === undefined &&
-        createNodeBundleStore(join(sub, 'pending')).list().length === 0 &&
-        (markers.list().length > 0 || hasCrashpadMarker(sub, onError))
-      ) {
-        continue;
-      }
       // Claim it. Without this, two launches starting together both recover the same dead sibling
       // and both upload every bundle in it. A claim held by another LIVE launch means "leave it alone".
       if (
@@ -341,9 +334,11 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       }
       claimed.push({ sub, markers });
       // Taken BEFORE delivery, which retires what it delivers.
+      // A bundles-only launch announces only what it takes: a marker it leaves would be announced again by every launch after it.
       if (
         !isCleanlyStopped(sub) &&
-        (markers.list().length > 0 || createNodeBundleStore(join(sub, 'pending')).list().length > 0)
+        ((options.bundlesOnly !== true && markers.list().length > 0) ||
+          createNodeBundleStore(join(sub, 'pending')).list().length > 0)
       ) {
         signalCrashEvidence();
       }

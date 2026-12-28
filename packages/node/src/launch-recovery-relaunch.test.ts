@@ -103,7 +103,13 @@ afterEach(() => {
 const stagedBlobs = (dataDir: string): number =>
   readdirSync(dataDir)
     .filter((name) => /^\d+-\d+-/.test(name) && existsSync(join(dataDir, name, 'pending')))
-    .reduce((sum, name) => sum + readdirSync(join(dataDir, name, 'pending')).length, 0);
+    .reduce(
+      (sum, name) =>
+        // published blobs only: a `.tmp` sibling is a write still in progress
+        sum +
+        readdirSync(join(dataDir, name, 'pending')).filter((f) => f.endsWith('.bundle')).length,
+      0,
+    );
 
 /** A pid no process holds right now (`kill(pid, 0)` answers ESRCH), at or above `from`. */
 const deadPid = (from: number): number => {

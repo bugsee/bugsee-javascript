@@ -1504,15 +1504,10 @@ describe('recoverInstances with bundlesOnly', () => {
     expect(onCrashEvidence).toHaveBeenCalledTimes(1);
   });
 
-  it('does not touch a subtree that only holds an incident to rebuild: no upload, no claim, kept', async () => {
+  it('leaves a subtree that only holds an incident to rebuild: no upload, no crash evidence, kept', async () => {
     const dataDir = mkDir();
     seedIncident(dataDir, '2-0-dead', 7, 'inc-1');
-    ensureDir(join(dataDir, '2-0-dead', 'pending'));
-    chmodSync(join(dataDir, '2-0-dead'), 0o500); // a claim written here would fail, and be reported
-    const onError = vi.fn();
-    const { summaries, onCrashEvidence } = await run(dataDir, { onError });
-    chmodSync(join(dataDir, '2-0-dead'), 0o700);
-    expect(onError).not.toHaveBeenCalled();
+    const { summaries, onCrashEvidence } = await run(dataDir);
     expect(summaries).toEqual([]);
     expect(markersOf(dataDir, '2-0-dead')).toHaveLength(1);
     expect(existsSync(join(dataDir, '2-0-dead', 'capture'))).toBe(true);
@@ -1580,5 +1575,33 @@ describe('recoverInstances with bundlesOnly', () => {
     seedPendingBundle(dataDir, '2-0-dead', 'b1', aBundle('staged'));
     await run(dataDir, { uploadPipeline: fakePipeline({ ok: false }) });
     expect(createNodeBundleStore(join(dataDir, '2-0-dead', 'pending')).list()).toEqual(['b1']);
+  });
+
+  it('retires the marker in ANOTHER dead subtree of a bundle it sends, so nobody rebuilds that incident', async () => {
+    const dataDir = mkDir();
+    seedPendingBundle(dataDir, '2-0-dead', 'b1', aBundle('staged', 'inc-1'));
+    seedIncident(dataDir, '3-0-dead', 7, 'inc-1');
+    const { summaries } = await run(dataDir);
+    expect(summaries).toEqual(['staged']);
+    expect(existsSync(join(dataDir, '3-0-dead'))).toBe(false); // its marker retired: nothing left in it
+  });
+
+  it('announces a crash once for an incident an injected queue holds, and not for one nobody takes', async () => {
+    const dataDir = mkDir();
+    seedIncident(dataDir, '2-0-dead', 7, 'inc-1');
+    const untaken = await run(dataDir, { reconcileOwnQueue: async () => new Set<string>() });
+    expect(untaken.onCrashEvidence).not.toHaveBeenCalled();
+    const taken = await run(dataDir, { reconcileOwnQueue: async () => new Set(['inc-1']) });
+    expect(taken.onCrashEvidence).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not announce a crash of a cleanly stopped sibling whose incident an injected queue holds', async () => {
+    const dataDir = mkDir();
+    seedIncident(dataDir, '2-0-dead', 7, 'inc-1');
+    writeFileSecure(join(dataDir, '2-0-dead', STOPPED_FILE), '');
+    const { onCrashEvidence } = await run(dataDir, {
+      reconcileOwnQueue: async () => new Set(['inc-1']),
+    });
+    expect(onCrashEvidence).not.toHaveBeenCalled();
   });
 });
