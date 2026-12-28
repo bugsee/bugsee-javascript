@@ -109,9 +109,13 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
     await server?.close();
   });
 
-  /** Record with `sampling.canvas: 'all'`, draw on every canvas, and return the emitted events as JSON text. */
+  /**
+   * Record with `sampling.canvas: 'all'`, draw on every canvas, and return the emitted events as JSON text.
+   * `control: false` when the options block every canvas, so no canvas event is due to arrive.
+   */
   async function recordAndDraw(
     options: Record<string, unknown>,
+    { control = true } = {},
   ): Promise<{ dump: string; glOpen: boolean; glBlocked: boolean }> {
     page = await browser.newPage();
     await page.goto(server.url);
@@ -142,6 +146,25 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
       };
       return { glOpen: set('glOpen', 'display-p3'), glBlocked: set('glBlocked', 'srgb') };
     }, MARKS);
+    // A draw reaches `emit` a timer and then an animation frame later (rrweb's 2D observer and its flusher), and a busy runner can be
+    // late with either: wait, up to 20 s, for the unblocked canvas's event. A missing one fails in the test that wants it.
+    if (control)
+      await page
+        .waitForFunction(
+          (color) =>
+            JSON.stringify((window as unknown as { __rc: Rc }).__rc.events).includes(color),
+          MARKS.open!.color,
+          { timeout: 20_000, polling: 100 },
+        )
+        .catch(() => {});
+    // The window for a blocked canvas's leak, counted from there: a timer and two frames queued after the draws' own (so any
+    // flush they are owed has run, with or without a control), then time to spare.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), 0),
+        ),
+    );
     await page.waitForTimeout(500);
     const dump = JSONStringify(
       await page.evaluate(() => (window as unknown as { __rc: Rc }).__rc.events),
@@ -171,7 +194,7 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
   });
 
   it('blockAllCanvas-style selector: no canvas value of any canvas appears in the events', async () => {
-    const { dump } = await recordAndDraw({ blockSelector: 'canvas' });
+    const { dump } = await recordAndDraw({ blockSelector: 'canvas' }, { control: false });
     for (const m of ObjectValues(MARKS)) {
       expect(dump).not.toContain(m.color);
       expect(dump).not.toContain(m.family);
