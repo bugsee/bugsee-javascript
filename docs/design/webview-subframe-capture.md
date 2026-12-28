@@ -176,6 +176,28 @@ Not on the wire from a frame: `hello`, `control`, `secure`, `report`, `batch`, `
 
 Native may negotiate 1 when it does not know 2; the top-frame kinds are unchanged apart from `b`, and native that negotiated 1 parses them as before.
 
+### 3.4 Several rows in one message (#915)
+
+**Why.** Every message is work for the host's main thread. A page with 20 iframes making 400 requests posts 1,200 `frame` messages; with a 50 ms window 281, with 100 ms 217 (desktop Chromium, synthetic page). Holding with no delay (same task) gives 880, so the window is what helps. Saving on the phone: to be measured with a native prototype; the clearest benefit expected is shorter bursts.
+
+**Opt-in.** `capture.frameBatchMs`, 1 to 250 (50 suggested). Absent or 0: the `frame` messages of 3.3, byte for byte. Native passes it only when it reads `frames`, so `b` stays 2.
+
+**Wire.** `{"b":2,"k":"frames","f":..,"t":"network","o":..,"at":..,"end":true,"e":[{"s":..,"ts":..,"mono":..,"red":..,"p":{..}},..]}`. The shared members once; 1 to 64 rows in send order, the content of `e` at most 200,000 UTF-16 units (the envelope, under 200 units, comes on top: a native cap on the whole message must allow for it). `at` is `performance.now()` at posting; a `resource` row takes its age from `at`. `end` is true when some row ends a request (`complete`, `error`, `abort`, `close`), absent otherwise, and before `e`. **`f`, `at` and `end` are the frame's own claims and carry no trust**: `end` may choose a priority, never lift a limit.
+
+**Rows in a list.** `s` rises across `frame` and `frames` together. The `before` and `complete` of a resource pair are adjacent (iOS remembers only the latest pair of a frame).
+
+**Flush.** After the window (normally: see below); when the next row would exceed a limit; right after an `error` row or a `status` of 400 or higher (itself included), since native may open a report on it; on `pagehide`; when the document becomes hidden; on `stop`; and, if the timer never fired, with the first row after the window (or with the next row at all, where the page broke the clock so that the window cannot be told: in the list this costs an early send or a time stamp, never a row. Outside it, capture still reads the page's clock unguarded, and the sink's ring, which drops rows older than 4 s, cannot tell a finite jump of the page's `Date.now` from a real wait).
+
+**Not held** (plain `frame`): while the document is hidden (timers slow to about 1 s and iOS would lose the row) or after `pagehide` until `pageshow`; without a `setTimeout` (one that throws or is not a function is found out by the first row, which leaves as a list of one); a row or pair over 200,000 units; and while `BugseeFrame` is not attached. The last one is why the sink's pre-attach ring still holds single rows: it counts 64 rows and ages each by its own time, and a list in it would carry an `at` from before the wait. Once attached the sink stays pinned, so a held list never meets a missing sink. `setTimeout` is taken at capture start, before page scripts. If the page breaks `performance.now` while rows are held, `at` is the newest held row's `mono` (a wait of about zero) and the list still leaves.
+
+**Unchanged:** admission, the per-row ceiling and `s` are decided per row before it is listed. The sink carries no nonce and nothing about masking.
+
+**How long a row really waits.** Normally the window: with 50 ms, a cross-origin iframe scrolled out of view waited 52 ms (median) and 53 ms (max) in headless Chromium and WebKit, the same as in view (not measured on a phone or a headed browser). There is no upper bound: **a blocked frame holds its rows for as long as the block lasts** (the timer cannot run), and they leave at the first chance after it, with the `ts` and `mono` of their capture. A second trigger would not help: the SDK runs only when the page lets it, and a row added to an overdue list already sends it.
+
+**Accepted loss.** Rows still held are lost with the renderer, and a report native starts does not have them: normally at most the window. The frame has no channel from native, so there is no flush on request. A row held through a block reaches native late, where today it would have been posted before the block: iOS drops a network row whose `ts` is before its oldest open part (about 1 s) unless it accepts late frame rows as it does `resource` rows, which is **a condition for passing `frameBatchMs` on iOS**; beyond 5 s both natives drop a request's start.
+
+**Native.** Android refuses `resource` rows on this sink today, so `at` only has a use there once it takes them; iOS ignores `end`. A list over 64 rows is dropped whole by both, and every row is charged to the budgets. `at` is always finite (a bad one would cost only `resource` rows). Parse `frames` and contain a bad element; apply age, budgets, `s` and row minimums per element; limits applied before parsing count one message, so keep a row cap and a character cap; a text search for the first `"type":"` sees only the first row, so use `end`.
+
 ## 4. Interaction with the sub-frame masking path (secure bubble, #784, #785)
 
 - Masking is unchanged and independent: `frame.ts` still starts the composer first and stays fail-closed; the capture start happens after it, in its own `neverThrow`, so a capture failure can never stop or delay masking, and `stop()` of capture never stops masking (the only stop is the owner handle's, as today, `frame.ts:111-124`).

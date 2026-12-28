@@ -341,6 +341,93 @@ describe('createFrameSink: a buffered row older than 4 s is dropped, never sent 
   });
 });
 
+describe('createFrameSink: a clock the page broke', () => {
+  const broken = () => {
+    throw new Error('page date');
+  };
+
+  it('with nothing held it is not read: the post goes through', () => {
+    const got: string[] = [];
+    const sink = createFrameSink({ global: android(got), transport: 'android', now: broken });
+    expect(() => sink.post('a')).not.toThrow();
+    expect(got).toEqual(['a']);
+  });
+
+  it('a held row of unknown age is sent, not dropped, and nothing is thrown', () => {
+    const got: string[] = [];
+    const global: Record<string, unknown> = {};
+    let read = () => 0;
+    const sink = createFrameSink({
+      global,
+      transport: 'android',
+      now: () => read(),
+      setTimeout: () => 1,
+    });
+    sink.post('held');
+    read = broken;
+    Object.assign(global, android(got));
+    expect(() => sink.post('next')).not.toThrow();
+    expect(got).toEqual(['held', 'next']);
+  });
+
+  it('a row posted before the object exists is held although the clock throws', () => {
+    const got: string[] = [];
+    const global: Record<string, unknown> = {};
+    const sink = createFrameSink({
+      global,
+      transport: 'android',
+      now: broken,
+      setTimeout: () => 1,
+    });
+    expect(() => sink.post('held')).not.toThrow();
+    Object.assign(global, android(got));
+    sink.post('next');
+    expect(got).toEqual(['held', 'next']);
+  });
+
+  it.each([
+    ['a BigInt', () => 5n],
+    ['a Symbol', () => Symbol('x')],
+    [
+      'an object that will not convert',
+      () => ({
+        valueOf: () => {
+          throw new Error('page value');
+        },
+      }),
+    ],
+    ['NaN', () => Number.NaN],
+    ['nothing', () => undefined],
+    ['null', () => null],
+    ['an empty string', () => ''],
+    ['Infinity', () => Number.POSITIVE_INFINITY],
+    ['-Infinity', () => Number.NEGATIVE_INFINITY],
+    [
+      'an exception',
+      () => {
+        throw new Error('page date');
+      },
+    ],
+  ])('`Date.now` giving %s, when the row is held or when it is sent: the row is sent, nothing thrown', (_name, value) => {
+    for (const bad of ['at push', 'at send']) {
+      const got: string[] = [];
+      const global: Record<string, unknown> = {};
+      let read: () => unknown = bad === 'at push' ? value : () => 0;
+      const sink = createFrameSink({
+        global,
+        transport: 'android',
+        now: () => read() as number,
+        setTimeout: () => 1,
+      });
+      sink.post('held');
+      read = bad === 'at send' ? value : () => 10_000_000;
+      Object.assign(global, android(got));
+      expect(() => sink.post('next')).not.toThrow();
+      expect(got).toEqual(['held', 'next']);
+    }
+  });
+});
+
 describe('createFrameSink: the object is taken away or never comes', () => {
   // 41 ticks of 250 ms: the round that the first buffered row starts ends at 10 250 ms.
   const ROUND_MS = 10_250;
