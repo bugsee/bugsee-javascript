@@ -106,7 +106,7 @@ self-hosted runner must never run it — see the header of `ci.yml`):
 
 | Required check (aggregator) | Jobs it waits for |
 |---|---|
-| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, consumer types, dist checks) · `tsc` · `coverage` × 5 package shards · `harness-unit` · `unit-node24` × 3 (every package's unit tests on Node 24) |
+| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, consumer types, dist checks) · `tsc` × 2 · `coverage` × 5 package shards · `harness-unit` · `unit-node24` × 3 (every package's unit tests on Node 24) |
 | `E2E (node · bun · real frameworks)` | `e2e-suite`: instrumentation serial-1…13 and parallel-1…5, nextjs source-maps-1…5 / clean-install / rest-1 / rest-2, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun |
 
 **Every job should stay under 5 minutes**, set-up (about 100 s) included.

@@ -133,17 +133,44 @@ jobs:
 
   # tsc has a job of its own: with the build and the checks of the dists it ran past 5 minutes. It reuses the build cache the
   # `typecheck` job saves (an earlier commit's at best: the two run side by side, so what changed is built here again).
+  # In two halves (one job ran past 5 minutes): `rest` excludes exactly what `a` takes, so a new package lands there
+  # (ci-shards.test.ts holds that the two select every package once).
   tsc:
-    name: Typecheck (tsc)
+    name: Typecheck (tsc · ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: a
+            filter: >-
+              --filter=@bugsee/adapter-kit --filter=@bugsee/angular --filter=@bugsee/astro
+              --filter=@bugsee/astro-e2e --filter=@bugsee/browser --filter=@bugsee/browser-utils
+              --filter=@bugsee/bugsee --filter=@bugsee/bun --filter=@bugsee/bundler-plugin-core
+              --filter=@bugsee/capture --filter=@bugsee/cloudflare --filter=@bugsee/core --filter=@bugsee/e2e-kit
+              --filter=@bugsee/electron --filter=@bugsee/elysia --filter=@bugsee/express --filter=@bugsee/fastify
+              --filter=@bugsee/hapi --filter=@bugsee/hono --filter=@bugsee/instrumentation-tests
+              --filter=@bugsee/integration-shims --filter=@bugsee/koa --filter=@bugsee/logger
+              --filter=@bugsee/nestjs --filter=@bugsee/nextjs --filter=@bugsee/nextjs-e2e --filter=@bugsee/node
+          - shard: rest
+            filter: >-
+              --filter=!@bugsee/adapter-kit --filter=!@bugsee/angular --filter=!@bugsee/astro
+              --filter=!@bugsee/astro-e2e --filter=!@bugsee/browser --filter=!@bugsee/browser-utils
+              --filter=!@bugsee/bugsee --filter=!@bugsee/bun --filter=!@bugsee/bundler-plugin-core
+              --filter=!@bugsee/capture --filter=!@bugsee/cloudflare --filter=!@bugsee/core
+              --filter=!@bugsee/e2e-kit --filter=!@bugsee/electron --filter=!@bugsee/elysia
+              --filter=!@bugsee/express --filter=!@bugsee/fastify --filter=!@bugsee/hapi --filter=!@bugsee/hono
+              --filter=!@bugsee/instrumentation-tests --filter=!@bugsee/integration-shims --filter=!@bugsee/koa
+              --filter=!@bugsee/logger --filter=!@bugsee/nestjs --filter=!@bugsee/nextjs
+              --filter=!@bugsee/nextjs-e2e --filter=!@bugsee/node
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
 
       - name: Typecheck (tsc)
-        run: pnpm typecheck
+        run: pnpm typecheck ${{ matrix.filter }}
 
   # Per-package coverage gate (turbo runs each package's own test:coverage,
   # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged

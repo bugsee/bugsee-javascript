@@ -304,6 +304,27 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(launching, 'no shard launches a browser: the scan reads nothing').toBeGreaterThan(1);
   });
 
+  // tsc is split in two by package: a package in neither half would go unchecked with every job green.
+  it('tsc: the two jobs together typecheck every package exactly once', () => {
+    const job = workflow().jobs.tsc as Job;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.steps.map((s) => s.run)).toContain('pnpm typecheck ${{ matrix.filter }}');
+    expect(
+      (JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts.typecheck,
+    ).toBe('turbo run typecheck');
+    const shards = job.strategy?.matrix.include ?? [];
+    expect(shards.map((s) => s.shard)).toEqual(['a', 'rest']);
+    const [a, rest] = shards.map((s) => parseFilters(s.filter as string));
+    expect(a?.exclude).toEqual([]);
+    expect(rest?.include).toEqual([]);
+    expect(sorted(rest?.exclude ?? [])).toEqual(sorted(a?.include ?? []));
+    const selected = shards.flatMap((s) => turboSelects('typecheck', s.filter as string));
+    expect(new Set(selected).size, 'turbo checks a package in both halves').toBe(selected.length);
+    const all = turboSelects('typecheck', '');
+    expect(all.length, 'the unfiltered run selects nothing').toBeGreaterThan(40);
+    expect(sorted(selected)).toEqual(sorted(all));
+  });
+
   // #772: the Node 24 lane is only worth anything while it really runs Node 24 and really runs the unit tests: dropping `node-version`
   // would fall back to the setup action's Node 22 default and leave every check green, which is the blind spot the lane closes.
   it('the unit-node24 lane runs every package unit test on Node 24, and no other job leaves the toolchain Node', () => {
