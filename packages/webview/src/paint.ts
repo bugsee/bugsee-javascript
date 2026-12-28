@@ -6,11 +6,12 @@ const POLL_MS = 100;
 /** A loaded document that made no paint entry (none drawn yet, nothing to count, an engine without them) is taken as painted after these polls. */
 const LOADED_POLLS = 5;
 /** A loaded document in which two animation frames ran is taken as painted this many polls after: WKWebView makes no paint entry for many a
- *  page that paints. 200 ms is nearly twice the longest the old picture was seen after a navigation (110 ms, on a phone). */
+ *  page that paints. 200 ms is nearly twice the longest the old picture was seen after a navigation on a phone (62-110 ms on Android, 14-84 ms in iOS
+ *  simulators). */
 const MARGIN_POLLS = 2;
 /** A document that does not finish loading (a hanging image, a long poll, a stream) is taken as painted this many polls after two animation
  *  frames ran in it: none runs while rendering is blocked or the frame is not rendered. 2 s is four times the loaded document's wait, and some
- *  twenty-five times the longest old picture recorded on a phone (79 ms). */
+ *  eighteen times the longest old picture seen on a phone after a navigation (110 ms). */
 const DRAWN_POLLS = 20;
 
 // pinned at load: a page's own method on `performance` must not lift a mask
