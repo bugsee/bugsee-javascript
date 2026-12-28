@@ -2,7 +2,17 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AMPLE, GROUPS, planShards, SERIAL, shardIds, shardOf, TIMES, WORKERS } from './e2e-shards';
+import {
+  AMPLE,
+  DEFAULT_S,
+  GROUPS,
+  planShards,
+  SERIAL,
+  shardIds,
+  shardOf,
+  TIMES,
+  WORKERS,
+} from './e2e-shards';
 import { sliceOfFile } from './slice';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -40,7 +50,7 @@ describe('the e2e shard plan', () => {
     for (const group of ['serial', 'parallel']) {
       const loads = [...plan]
         .filter(([id]) => id.startsWith(`instrumentation-${group}-`))
-        .map(([, s]) => s.files.map((f) => TIMES[f] as number));
+        .map(([, s]) => s.files.map((f) => TIMES[f] ?? DEFAULT_S));
       const total = loads.flat().reduce((a, b) => a + b, 0);
       const longest = Math.max(...loads.flat());
       for (const shard of loads)
