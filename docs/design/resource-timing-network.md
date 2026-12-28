@@ -1,7 +1,7 @@
 # Sub-resource network rows from Resource Timing - design (DRAFT, phase 1, no production code)
 
 **Status:** APPROVED with the amendments in section 13, which supersede any conflicting text below (issue #831). Decision it implements (owner, relayed 2026-12-26): "capture this regardless of the underlying platform or runtime". It reverses `packages/webview/README.md:107` ("Resource timing rows: not supported").
-Paths are relative to the repo root; `legacy:` = `/Volumes/External2TB/Projects/Bugsee/webview-inject-script/src/`, `viewer:` = `/Volumes/External2TB/Projects/Bugsee/viewer/src/app/` (read-only), `android:` = `origin/main` of `/Users/alexeykarimov/Projects/Bugsee/android/sdk` (read-only). Every number marked "measured" came from throwaway Playwright / node / bun probes (not committed) run for this design on Playwright 1.65.1 Chromium, Firefox, WebKit.
+Paths are relative to the repo root; `legacy:` = `<bugsee>/webview-inject-script/src/`, `viewer:` = `<bugsee>/viewer/src/app/` (read-only), `android:` = `origin/main` of `<bugsee>/android/sdk` (read-only). Every number marked "measured" came from throwaway Playwright / node / bun probes (not committed) run for this design on Playwright 1.65.1 Chromium, Firefox, WebKit.
 
 ## 0. Summary of decisions
 

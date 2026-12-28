@@ -8,7 +8,7 @@ cross-SDK profile 2026-06-21. Builds on the propagation foundation in `opentelem
 
 > **Canonical cross-SDK contract.** The wire protocol below (W3C `traceparent` + the `bugsee=` `tracestate`
 > entry, ids, propagation/continuation, option names) is now pinned by the SDK-agnostic **Bugsee OTLP Profile
-> v1** — `~/Projects/Bugsee/dev-docs/bugsee-otlp-profile-v1.md` (§3, §12; indexed in the `bugsee-projects`
+> v1** — `<bugsee>/dev-docs/bugsee-otlp-profile-v1.md` (§3, §12; indexed in the `bugsee-projects`
 > skill). That profile **lifts this SDK's X1 `bugsee=` codec as the reference Android/iOS implement verbatim**,
 > so any change to the bytes here is a cross-SDK change — make it there first. X1 conforms (incl. the §12
 > 32-entry / **512-byte** caps, commit `21ef92a`). **Related cross-SDK item (in `opentelemetry-integration.md`

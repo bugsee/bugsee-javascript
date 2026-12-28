@@ -348,7 +348,7 @@ root transaction, not a child span.
 The Android SDK is adding OTLP interop and the team decided to make **OTLP the native format of the internal
 Bugsee APM upload** (not just third-party export), across **all** SDKs. A shared, SDK-agnostic contract was
 drafted — **`Bugsee OTLP Profile v1`**, now hoisted to the shared workspace folder
-**`~/Projects/Bugsee/dev-docs/bugsee-otlp-profile-v1.md`** (reachable by all repos; indexed in the
+**`<bugsee>/dev-docs/bugsee-otlp-profile-v1.md`** (reachable by all repos; indexed in the
 `bugsee-projects` skill). It lifts this repo's `bugsee=` tracestate codec and the cross-project-tracing
 protocol into an SDK-agnostic spec so Android/iOS implement the identical bytes. Two deltas for **this** SDK:
 

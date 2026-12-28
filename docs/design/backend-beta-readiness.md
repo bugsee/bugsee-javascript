@@ -16,7 +16,7 @@ source.
 ## Scope
 
 In: the appserver, the background worker and the viewer. One worktree and one PR per repo, under
-`/Volumes/External2TB/Projects/Bugsee/_worktrees/{appserver,worker,viewer}-js-beta`, branch
+`<bugsee>/_worktrees/{appserver,worker,viewer}-js-beta`, branch
 `feat/js-beta-readiness`, based on each repo's `origin/main`.
 
 Out, and tracked as the SDK release track (see the last section): anything that has to change in

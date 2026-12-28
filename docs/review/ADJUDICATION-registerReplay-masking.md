@@ -104,4 +104,4 @@ Kept at SEV3 to stay consistent with this repo's review taxonomy, where SEV1/SEV
 
 ## Repository hygiene
 
-All mutations applied from `cp` backups and restored from those backups. The temporary probe (`packages/browser/src/zz-adjudication-probe.test.ts`) was deleted. `git -C /Users/alexeykarimov/Projects/Bugsee/javascript status --short packages/` returns **empty**, verified after each mutation and at completion. No source file was modified. No network requests were made.
+All mutations applied from `cp` backups and restored from those backups. The temporary probe (`packages/browser/src/zz-adjudication-probe.test.ts`) was deleted. `git -C <this repository> status --short packages/` returns **empty**, verified after each mutation and at completion. No source file was modified. No network requests were made.
