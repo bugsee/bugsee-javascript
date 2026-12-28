@@ -10,13 +10,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Frame, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sliceOfFile } from './slice';
 import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
-const ENGINES = [
-  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
-  { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
-  { name: 'WebKit', launch: () => webkit.launch() },
-] as const;
+const ENGINES = sliceOfFile(
+  [
+    { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+    { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
+    { name: 'WebKit', launch: () => webkit.launch() },
+  ] as const,
+  expect.getState().testPath,
+);
 
 interface Area {
   top: number;

@@ -33,9 +33,17 @@ import { type Browser, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startServer } from './support/start-server';
 
+// The builds are split over five CI jobs: `source-maps.<n>.e2e.ts` imports this file and runs the blocks tagged `inPart(n)`,
+// which hold about 150 s of builds each (ci-shards.test.ts: every block is tagged, every number has its file).
+const part = Number(/source-maps\.(\d+)\.e2e\.ts$/.exec(expect.getState().testPath ?? '')?.[1]);
+if (!part) throw new Error('import this suite from source-maps.<n>.e2e.ts');
+const elsewhere = Object.assign(() => {}, { each: () => () => {} }) as unknown as typeof describe;
+const inPart = (n: number): typeof describe => (n === part ? describe : elsewhere);
+
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = join(here, '..');
-const fixturesRoot = join(pkgDir, '.fixtures');
+// Its own per part: a run of several parts in one checkout would otherwise delete what an earlier one kept.
+const fixturesRoot = join(pkgDir, `.fixtures-source-maps-${part}`);
 const require_ = createRequire(import.meta.url);
 // A file URL: NODE_OPTIONS is split on spaces, so a checkout path containing one would break the raw path.
 const tsxLoader = pathToFileURL(
@@ -466,7 +474,7 @@ const MATRIX: Spec[] = [
 
 // One build, one registration, under the real configuration: the same lineup whichever bundler built it. (Webpack
 // compiles client + server + edge separately; only one of those registers.)
-describe.each(MATRIX)('withBugsee — build registration ($name)', (spec) => {
+inPart(1).each(MATRIX)('withBugsee — build registration ($name)', (spec) => {
   let built: Built;
   beforeAll(async () => {
     built = await build({
@@ -505,7 +513,7 @@ const DROP_CLIENT_MAPS = `productionBrowserSourceMaps: true,
     return config;
   },`;
 
-describe.each([
+inPart(4).each([
   {
     name: 'client-registration-fails',
     next: 'next16' as const,
@@ -555,42 +563,45 @@ describe.each([
     nextConfig: "experimental: { sri: { algorithm: 'sha256' } },",
     failInBuildStamp: true,
   },
-] as Spec[])('withBugsee — webpack registers exactly once when the registering compilation fails ($name)', (spec) => {
-  let built: Built;
-  beforeAll(async () => {
-    built = await build({
-      ...spec,
-      name: `${spec.name}-register`,
-      options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
-      recordRegistrations: true,
+] as Spec[])(
+  'withBugsee — webpack registers exactly once when the registering compilation fails ($name)',
+  (spec) => {
+    let built: Built;
+    beforeAll(async () => {
+      built = await build({
+        ...spec,
+        name: `${spec.name}-register`,
+        options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
+        recordRegistrations: true,
+      });
     });
-  });
 
-  it('builds, and records the build exactly once', () => {
-    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
-    expect(built.registrations, built.log).toHaveLength(1);
-    expect(built.registrations[0]).toMatchObject({
-      format: 'js',
-      build_configuration: 'production',
-      version: '9.8.7',
-      build: '42',
+    it('builds, and records the build exactly once', () => {
+      expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+      expect(built.registrations, built.log).toHaveLength(1);
+      expect(built.registrations[0]).toMatchObject({
+        format: 'js',
+        build_configuration: 'production',
+        version: '9.8.7',
+        build: '42',
+      });
     });
-  });
 
-  it('browser-maps-off* measures the finished .next/static as artifact_size (#439)', () => {
-    if (!spec.name.startsWith('browser-maps-off')) {
-      return;
-    }
-    const size = (built.registrations[0] as { artifact_size?: unknown }).artifact_size;
-    expect(typeof size, built.log).toBe('number');
-    expect(size as number).toBeGreaterThan(0);
-  });
-});
+    it('browser-maps-off* measures the finished .next/static as artifact_size (#439)', () => {
+      if (!spec.name.startsWith('browser-maps-off')) {
+        return;
+      }
+      const size = (built.registrations[0] as { artifact_size?: unknown }).artifact_size;
+      expect(typeof size, built.log).toBe('number');
+      expect(size as number).toBeGreaterThan(0);
+    });
+  },
+);
 
 // #447: when the registration falls back to the server scripts, the build record is derived from SERVER debug-IDs only
 // (its payload carries a derived uuid, never a list of ids). A browser crash must still symbolicate: each frame carries
 // its bundle's own debug-ID, and the browser maps were uploaded under exactly those ids, independent of the record.
-describe.each([
+inPart(5).each([
   {
     name: 'fallback-symbolicates-16',
     next: 'next16' as const,
@@ -611,64 +622,67 @@ describe.each([
     failFirstRegistration: true,
     options: 'deleteServerMaps: true,',
   },
-] as Spec[])('withBugsee — a browser crash symbolicates when the build record is server-only ($name)', (spec) => {
-  it('stamps the crashing frame with a debug-ID whose map was uploaded', async () => {
-    const built = await build({
-      ...spec,
-      name: `${spec.name}-register`,
-      options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
-      recordRegistrations: true,
-    });
-    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
-    // The fallback ran: one record, and it names no debug-ID at all.
-    expect(built.registrations, built.log).toHaveLength(1);
-    // And it was derived from the SERVER output's debug-IDs, not the browser's (the uuid is a hash of the ids).
-    const idsOf = (files: string[]): string[] =>
-      files.map(debugIdOf).filter((id): id is string => id !== undefined);
-    const identity = {
-      packageId: `${spec.name}-register`,
-      version: '9.8.7',
-      build: '42',
-      configuration: 'production',
-    };
-    // Every stamped script under the output, as the plugin's own collector reads it (not only those with a map of their own).
-    const stampedIn = (dir: string): string[] =>
-      idsOf(walk(dir).filter((f) => /\.(?:[cm]?js)$/.test(f)));
-    const serverIds = stampedIn(join(built.dir, '.next', 'server'));
-    const clientIds = stampedIn(join(built.dir, '.next', 'static'));
-    expect(serverIds.length).toBeGreaterThan(0);
-    expect(clientIds.length).toBeGreaterThan(0);
-    expect(built.registrations[0]?.uuid).toBe(deriveBuildUuid(serverIds, identity));
-    expect(built.registrations[0]?.uuid).not.toBe(deriveBuildUuid(clientIds, identity));
-    expect(existsSync(join(built.dir, 'first-registration.seen'))).toBe(true);
+] as Spec[])(
+  'withBugsee — a browser crash symbolicates when the build record is server-only ($name)',
+  (spec) => {
+    it('stamps the crashing frame with a debug-ID whose map was uploaded', async () => {
+      const built = await build({
+        ...spec,
+        name: `${spec.name}-register`,
+        options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
+        recordRegistrations: true,
+      });
+      expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+      // The fallback ran: one record, and it names no debug-ID at all.
+      expect(built.registrations, built.log).toHaveLength(1);
+      // And it was derived from the SERVER output's debug-IDs, not the browser's (the uuid is a hash of the ids).
+      const idsOf = (files: string[]): string[] =>
+        files.map(debugIdOf).filter((id): id is string => id !== undefined);
+      const identity = {
+        packageId: `${spec.name}-register`,
+        version: '9.8.7',
+        build: '42',
+        configuration: 'production',
+      };
+      // Every stamped script under the output, as the plugin's own collector reads it (not only those with a map of their own).
+      const stampedIn = (dir: string): string[] =>
+        idsOf(walk(dir).filter((f) => /\.(?:[cm]?js)$/.test(f)));
+      const serverIds = stampedIn(join(built.dir, '.next', 'server'));
+      const clientIds = stampedIn(join(built.dir, '.next', 'static'));
+      expect(serverIds.length).toBeGreaterThan(0);
+      expect(clientIds.length).toBeGreaterThan(0);
+      expect(built.registrations[0]?.uuid).toBe(deriveBuildUuid(serverIds, identity));
+      expect(built.registrations[0]?.uuid).not.toBe(deriveBuildUuid(clientIds, identity));
+      expect(existsSync(join(built.dir, 'first-registration.seen'))).toBe(true);
 
-    const crash = await crashInBrowser(built.dir);
-    const frames = parseV8Stack(crash.stack);
-    applyDebugIds(frames, { globalObject: { _bugseeDebugIds: crash.registrations } });
-    const bundleFrames = frames.filter((f) => /\/_next\/static\/.*\.js$/.test(f.file ?? ''));
-    expect(bundleFrames.length, crash.stack).toBeGreaterThan(0);
-    // A map upload's metadata is keyed by the map's debug-id: `{"uuid":"<debug-id>",...,"format":"sourcemap"}`.
-    const sent = built.uploads.join('\n');
-    expect(
-      bundleFrames.filter((f) => f.debugId === undefined).map((f) => f.file),
-      `frames without a debug-id; registered: ${JSON.stringify(crash.registrations)}`,
-    ).toEqual([]);
-    for (const frame of bundleFrames) {
-      expect(sent, `the map for ${frame.file} (${frame.debugId}) was not uploaded`).toMatch(
-        new RegExp(`"uuid":"${frame.debugId}"[^}]*"format":"sourcemap"`),
-      );
-    }
-    // The registered ids are the very ones stamped on disk (the join key the backend resolves by).
-    const stamped = new Set(clientBundles(built.dir).map(debugIdOf));
-    for (const frame of bundleFrames) {
-      expect(stamped.has(frame.debugId), `${frame.file} (${frame.debugId})`).toBe(true);
-    }
-  });
-});
+      const crash = await crashInBrowser(built.dir);
+      const frames = parseV8Stack(crash.stack);
+      applyDebugIds(frames, { globalObject: { _bugseeDebugIds: crash.registrations } });
+      const bundleFrames = frames.filter((f) => /\/_next\/static\/.*\.js$/.test(f.file ?? ''));
+      expect(bundleFrames.length, crash.stack).toBeGreaterThan(0);
+      // A map upload's metadata is keyed by the map's debug-id: `{"uuid":"<debug-id>",...,"format":"sourcemap"}`.
+      const sent = built.uploads.join('\n');
+      expect(
+        bundleFrames.filter((f) => f.debugId === undefined).map((f) => f.file),
+        `frames without a debug-id; registered: ${JSON.stringify(crash.registrations)}`,
+      ).toEqual([]);
+      for (const frame of bundleFrames) {
+        expect(sent, `the map for ${frame.file} (${frame.debugId}) was not uploaded`).toMatch(
+          new RegExp(`"uuid":"${frame.debugId}"[^}]*"format":"sourcemap"`),
+        );
+      }
+      // The registered ids are the very ones stamped on disk (the join key the backend resolves by).
+      const stamped = new Set(clientBundles(built.dir).map(debugIdOf));
+      for (const frame of bundleFrames) {
+        expect(stamped.has(frame.debugId), `${frame.file} (${frame.debugId})`).toBe(true);
+      }
+    });
+  },
+);
 
 // `webpackBuildWorker` runs the compilations in a separate worker from the one the post-build hook runs in: nothing in
 // memory is shared, so the marker on disk must carry the decision. Happy path AND a failing registration, one record each.
-describe.each([
+inPart(3).each([
   { name: 'worker-happy', next: 'next16' as const, args: ['--webpack'] },
   {
     name: 'worker-fallback',
@@ -694,35 +708,38 @@ describe.each([
 
 // `cleanDistDir: false` keeps `.next` between builds. The first build registers and then dies before Next's post-build
 // hook can consume its marker; the second needs the fallback, and the stale marker must not suppress it.
-describe('withBugsee — a stale registration marker from a previous build (cleanDistDir: false)', () => {
-  it('does not stop the second build from being registered', async () => {
-    const common = {
-      name: 'stale-marker-register',
-      next: 'next16' as const,
-      args: ['--webpack'],
-      options: 'registerBuild: true, failOnError: false,',
-      recordRegistrations: true,
-    };
-    const first = await build({
-      ...common,
-      nextConfig:
-        "cleanDistDir: false, compiler: { runAfterProductionCompile: async () => { throw new Error('first build dies'); } },",
+inPart(2)(
+  'withBugsee — a stale registration marker from a previous build (cleanDistDir: false)',
+  () => {
+    it('does not stop the second build from being registered', async () => {
+      const common = {
+        name: 'stale-marker-register',
+        next: 'next16' as const,
+        args: ['--webpack'],
+        options: 'registerBuild: true, failOnError: false,',
+        recordRegistrations: true,
+      };
+      const first = await build({
+        ...common,
+        nextConfig:
+          "cleanDistDir: false, compiler: { runAfterProductionCompile: async () => { throw new Error('first build dies'); } },",
+      });
+      expect(first.status).not.toBe(0);
+      expect(first.registrations).toHaveLength(1);
+      expect(existsSync(join(first.dir, '.next', 'bugsee-build-registered'))).toBe(true);
+      // Straight away on purpose: the marker names its build, so no timestamp window can mistake it for this one's.
+      const second = await build({
+        ...common,
+        nextConfig: 'cleanDistDir: false,',
+        failFirstRegistration: true,
+      });
+      expect(second.status, second.log.split('\n').slice(-60).join('\n')).toBe(0);
+      expect(second.registrations.slice(first.registrations.length), second.log).toHaveLength(1);
     });
-    expect(first.status).not.toBe(0);
-    expect(first.registrations).toHaveLength(1);
-    expect(existsSync(join(first.dir, '.next', 'bugsee-build-registered'))).toBe(true);
-    // Straight away on purpose: the marker names its build, so no timestamp window can mistake it for this one's.
-    const second = await build({
-      ...common,
-      nextConfig: 'cleanDistDir: false,',
-      failFirstRegistration: true,
-    });
-    expect(second.status, second.log.split('\n').slice(-60).join('\n')).toBe(0);
-    expect(second.registrations.slice(first.registrations.length), second.log).toHaveLength(1);
-  });
-});
+  },
+);
 
-describe.each(MATRIX)('withBugsee — real `next build` ($name)', (spec) => {
+inPart(1).each(MATRIX)('withBugsee — real `next build` ($name)', (spec) => {
   let built: Built;
   beforeAll(async () => {
     built = await build(spec);
@@ -798,7 +815,7 @@ describe.each(MATRIX)('withBugsee — real `next build` ($name)', (spec) => {
   });
 });
 
-describe('withBugsee — Subresource Integrity', () => {
+inPart(2)('withBugsee — Subresource Integrity', () => {
   it('webpack: stamps inside the build, so every pinned hash still matches the bytes on disk', async () => {
     const built = await build({
       name: 'sri-webpack',
@@ -932,7 +949,7 @@ describe('withBugsee — Subresource Integrity', () => {
   });
 });
 
-describe.each([
+inPart(3).each([
   { name: 'foreign-webpack', next: 'next16', args: ['--webpack'] },
   { name: 'foreign-turbopack', next: 'next16', args: [] },
 ] as Spec[])('withBugsee — files this build did not produce ($name)', (spec) => {
@@ -969,7 +986,7 @@ describe.each([
 
 // A collector that is down: the upload fails (contained, failOnError false), and the browser maps Bugsee itself turned
 // on must not be left in `.next/static`, which `next start` and CDNs serve publicly.
-describe.each([
+inPart(5).each([
   { name: 'upload-down-turbopack', next: 'next16' as const, args: [] as string[] },
   { name: 'upload-down-webpack', next: 'next16' as const, args: ['--webpack'] },
 ])('withBugsee — the upload fails ($name)', (spec) => {
@@ -990,7 +1007,7 @@ describe.each([
 
 // `build_metadata` on a REAL build registration: which bundler Next used, which Next, the Node it ran on, and the
 // @bugsee/nextjs that drove it. Turbopack has no version of its own, so it is named by the Next it ships in.
-describe.each([
+inPart(5).each([
   {
     name: 'meta-turbopack',
     next: 'next16' as const,

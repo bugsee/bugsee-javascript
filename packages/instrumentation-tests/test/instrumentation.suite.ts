@@ -27,6 +27,7 @@ import {
 } from './bundle';
 import { type MockCollector, startMockCollector } from './collector';
 import { type RuntimeTarget, runScenarioProcess, runtimeTargets } from './runtimes';
+import { sliceOfFile } from './slice';
 
 interface ReportEnvelope {
   type: string;
@@ -91,9 +92,10 @@ if (targets.find((t) => t.name === 'node')?.bin === undefined) {
 }
 
 // bun runs only where installed.
-describe.each(
-  targets.filter((t): t is RuntimeTarget & { bin: string } => t.bin !== undefined),
-)('instrumentation e2e — $name', (target) => {
+const mine = sliceOfFile(targets, expect.getState().testPath);
+const installed = mine.filter((t): t is RuntimeTarget & { bin: string } => t.bin !== undefined);
+if (installed.length === 0) it.skip(`${mine[0]?.name} is not installed`, () => {});
+describe.each(installed)('instrumentation e2e — $name', (target) => {
   describe('main scenario: logs · network · error report · CPU profile · ANR', () => {
     let collector: MockCollector;
     let exitCode: number | null;
@@ -549,6 +551,8 @@ describe.each(
           BUGSEE_E2E_DATADIR: dataDir,
           BUGSEE_E2E_PHASE: phase,
           BUGSEE_E2E_OFFLINE_ENDPOINT: silentUrl,
+          // the seed of this case need not sit out its retries: `dead sibling` above covers a bundle kept after they end
+          BUGSEE_E2E_SEED: 'abandon',
         });
         exits.push({ phase, exitCode: r.exitCode, stderr: r.stderr });
       };
@@ -563,7 +567,7 @@ describe.each(
       }
       uploadsWhileOffline = collector.uploads.length;
       await run('recover');
-    }, 300_000); // the seed alone waits out its upload retries (~75 s), then 4 more processes
+    }, 300_000); // five processes
 
     afterAll(async () => {
       silent.closeAllConnections(); // the unanswered requests' sockets would hold the server open
