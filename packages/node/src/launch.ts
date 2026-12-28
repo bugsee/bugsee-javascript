@@ -242,6 +242,7 @@ export interface NodeRuntime extends ProcessEvents {
   prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
   nextTick?(callback: () => void): void;
   emit?(event: string, ...args: unknown[]): unknown;
+  reallyExit?(code: number): void;
 }
 
 export interface BugseeLaunchOptions {
@@ -1676,6 +1677,7 @@ function buildLaunch(
       if (rejectionMode === 'preserve' && hostCatchesRejection()) {
         // Our listener stopped the runtime from handing it over, so hand it over. Under `strict` the runtime already has.
         if (!rejectionIsStrict(proc as RejectionRuntime)) {
+          const isBun = (proc as RejectionRuntime).versions?.bun !== undefined;
           // Handed over as the runtime would: the wrapped reason, the origin, the monitor first. A capture callback cannot be
           // called from here, so that one is thrown for the runtime to give it.
           const deliver = (): void => {
@@ -1688,11 +1690,13 @@ function buildLaunch(
             } catch (error) {
               // A handler that throws is fatal to the runtime, with exit code 7.
               printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
-              proc.exit(7);
+              // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
+              if (proc.reallyExit !== undefined && !isBun) proc.reallyExit(7);
+              else proc.exit(7);
             }
           };
           // Bun runs nothing scheduled here once its loop has drained. Node: on the next tick, after the report is filed.
-          if ((proc as RejectionRuntime).versions?.bun !== undefined) deliver();
+          if (isBun) deliver();
           else (proc.nextTick?.bind(proc) ?? queueMicrotask)(deliver);
         }
         return;

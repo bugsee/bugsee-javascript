@@ -230,7 +230,7 @@ describe('the runtime decides what a rejection does', () => {
   ])('an Electron main process never ends on one: %s', (_label, execArgv) => {
     const source = { type: 'browser', versions: electron, execArgv };
     expect(nodeTerminatesOnRejection(source)).toBe(false);
-    expect(rejectionSetsExitCode(source)).toBe(false);
+    expect(rejectionSetsExitCode(source)).toBe(true); // but leaves 1 behind, under every flag
   });
 
   it('an Electron binary that is not the main process follows Node', () => {
@@ -325,6 +325,12 @@ describe('the listener node:domain adds itself', () => {
 });
 
 describe('rejectionAsRaised', () => {
+  it('keeps the message of an Error that lost its stack', () => {
+    const error = new Error('the cause');
+    delete error.stack;
+    expect((rejectionAsRaised(error) as Error).message).toContain('the reason "Error: the cause".');
+  });
+
   it('keeps a reason that carries its own stack, as the runtime does', () => {
     for (const reason of [new Error('real'), { stack: 'its own' }]) {
       expect(rejectionAsRaised(reason)).toBe(reason);

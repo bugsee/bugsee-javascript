@@ -355,7 +355,7 @@ export function rejectionAsRaised(reason: unknown): unknown {
   try {
     const isObject = typeof reason === 'object' && reason !== null;
     if (isObject && ObjectHasOwn(reason, 'stack')) return reason;
-    shown = isObject ? '#<Object>' : String(reason);
+    shown = isObject && !(reason instanceof Error) ? '#<Object>' : String(reason);
   } catch {
     shown = '#<Object>';
   }
@@ -370,11 +370,11 @@ export function rejectionAsRaised(reason: unknown): unknown {
 }
 
 /**
- * Does the runtime set exit code 1 on a rejection it survives? `warn-with-error-code` does, but only while the event has no
- * listener — so with ours installed the SDK has to set it.
+ * Does the runtime set exit code 1 on a rejection it survives? `warn-with-error-code` does, and an Electron main process under every
+ * flag, but only while the event has no listener — so with ours installed the SDK has to set it.
  */
 export function rejectionSetsExitCode(source: RejectionRuntime): boolean {
-  return !isElectronMain(source) && rejectionFlag(source) === 'warn-with-error-code';
+  return isElectronMain(source) || rejectionFlag(source) === 'warn-with-error-code';
 }
 
 function stringOf(value: unknown): string {

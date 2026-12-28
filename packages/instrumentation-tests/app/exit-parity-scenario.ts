@@ -46,6 +46,8 @@ async function main(): Promise<void> {
       process.exitCode = 5;
     });
   }
+  // An `exit` listener that would change the code, were it run.
+  if (has('onexit')) process.on('exit', () => (process.exitCode = 9));
   // A listener that reads the error without looking: a reason handed over raw would make it throw.
   if (has('reads')) {
     process.on('uncaughtException', (error: Error) => (process.exitCode = error.message ? 5 : 6));

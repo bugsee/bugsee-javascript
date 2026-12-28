@@ -39,6 +39,8 @@ const CASES: ReadonlyArray<
   ['reject+capture', [flag('throw')]],
   ['reject+rethrow', []],
   ['reject+rethrow', [flag('throw')]],
+  ['reject+rethrow+onexit', []],
+  ['reject+rethrow+onexit', [flag('throw')]],
   ['reject+once', []],
   ['reject+once', [flag('strict')]],
   ['reject+see', []],

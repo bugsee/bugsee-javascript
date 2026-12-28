@@ -1389,6 +1389,24 @@ describe('launch', () => {
       });
 
       it.each([
+        ['Node, which runs no exit listeners then', {}, true],
+        ['Bun, which does', { versions: { bun: '1.5.0' } }, false],
+      ])('ends on a throwing listener as the runtime does: %s', async (_label, over, silently) => {
+        const fp = fakeProcess();
+        const reallyExit = vi.fn();
+        Object.assign(fp.proc, { reallyExit, ...over });
+        if (!silently) argv(fp, 'throw');
+        start(fp);
+        hostListens(fp, () => {
+          throw new Error('the handler failed');
+        });
+        fp.fire('unhandledRejection', new Error('rejected'));
+        fp.deferred[0]?.();
+        expect(reallyExit.mock.calls).toEqual(silently ? [[7]] : []);
+        expect(fp.exit.mock.calls).toEqual(silently ? [] : [[7]]);
+      });
+
+      it.each([
         ['an Error', new Error('rejected once')],
         ['a primitive', 'rejected once'],
       ])('is reported once, as a rejection, when it comes back as an exception: %s', async (_l, reason) => {
@@ -1556,13 +1574,13 @@ describe('launch', () => {
       expect(issueTypes(transport).filter((t) => String(t).endsWith('uncaught'))).toEqual(expected);
     });
 
-    it('neither exits nor sets a code in an Electron main process, which survives a rejection', async () => {
+    it('leaves exit code 1 without exiting in an Electron main process, which survives a rejection', async () => {
       const fp = fakeProcess();
       Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } });
       start(fp);
       fp.fire('unhandledRejection', new Error('rejected'));
       await settle();
-      expect(exitCodeOf(fp)).toBeUndefined();
+      expect(exitCodeOf(fp)).toBe(1);
       expect(fp.exit).not.toHaveBeenCalled();
       expect(fp.stderr.join('')).toContain('rejected');
     });
