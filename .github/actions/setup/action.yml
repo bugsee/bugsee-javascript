@@ -65,8 +65,9 @@ runs:
           turbo-build-${{ runner.os }}-
 
     # A pull request searches its OWN cache scope before the default branch's, so from its second push on, the newest entry under
-    # the prefix above is its own older one and `main`'s newer one is never looked at. This asks for `main`'s by the exact key its
-    # build job saved: the base commit's, which no pull request run saves under. The entries are content-addressed, so the two
+    # the prefix above is its own older one and `main`'s newer one is never looked at. This asks for `main`'s by the exact key of
+    # the base commit, which no pull request run saves under. It misses, and costs only a rebuild, where that run saved nothing
+    # (cancelled, or still building) or the lockfile differs. The entries are content-addressed, so the two
     # restores add up. A restore writes nothing, and what a pull request saves stays in its own scope.
     - name: Restore the base commit's turbo build cache
       if: inputs.turbo-cache == 'true' && github.event_name == 'pull_request'

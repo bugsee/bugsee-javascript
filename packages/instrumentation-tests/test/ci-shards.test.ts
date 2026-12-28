@@ -733,6 +733,14 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     };
     expect(own.extends).toEqual(['//']);
     expect(sorted(own.tasks.build.inputs)).toEqual(['index.d.ts', 'package.json', 'record.js']);
+    // a file added there is in no build's hash until it is listed above, or here as one no build reads
+    const unread = /^(README\.md|LICENSE|turbo\.json|.*\.patch)$/;
+    const files = readdirSync(join(root, 'vendor/rrweb-record'), { withFileTypes: true })
+      .filter((entry) => entry.name !== 'node_modules' && entry.name !== '.turbo')
+      .map((entry) => entry.name);
+    expect(sorted(files.filter((file) => !unread.test(file)))).toEqual(
+      sorted(own.tasks.build.inputs),
+    );
   });
 
   it('an aggregator passes only when every needed job succeeded', () => {

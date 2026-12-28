@@ -23,8 +23,10 @@ name: CI
 # parallel on their own runners (split by the per-step / per-suite durations of the last 10 green runs, 2026-12-06), and two AGGREGATOR jobs keep the exact
 # names branch protection requires:
 #
-#   "Lint · Typecheck · Cycles · Coverage"  ← lint, typecheck, coverage (matrix), harness-unit, unit-node24
-#   "E2E (node · bun · real frameworks)"    ← e2e (matrix)
+#   "Lint · Typecheck · Cycles · Coverage"  ← build, lint, typecheck, tsc (matrix), coverage (matrix), harness-unit, unit-node24
+#   "E2E (node · bun · real frameworks)"    ← build, e2e (matrix)
+#
+# `build` runs first and saves the dists; every job that runs turbo waits for it.
 #
 # An aggregator runs `if: always()` and fails unless EVERY job it needs succeeded — a failed, cancelled or
 # skipped job fails it, so a required check can never go green on a job that did not run.
