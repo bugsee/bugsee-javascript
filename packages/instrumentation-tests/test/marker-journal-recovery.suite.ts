@@ -23,14 +23,17 @@ import { bridgeSettled, bundleEntry, startPageServer } from './support/browser-h
 const app = (name: string): string => fileURLToPath(new URL(`../app/${name}`, import.meta.url));
 const RUNS = Number(process.env.E2E_RUNS ?? '8');
 
+// The file's own engine first, then `E2E_ENGINE`: filtered first, another engine's file would find no engine of its own.
 const ENGINES = sliceOfFile(
   [
     { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
     { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
     { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
-  ].filter((engine) => !process.env.E2E_ENGINE || engine.name === process.env.E2E_ENGINE),
+  ],
   expect.getState().testPath,
-);
+).filter((engine) => !process.env.E2E_ENGINE || engine.name === process.env.E2E_ENGINE);
+// a file with no suite fails the run
+if (ENGINES.length === 0) it.skip('E2E_ENGINE names another engine', () => {});
 
 // The marker database's open on the SECOND load (sessionStorage `loads` is 1 there) never answers, or answers 5 s late: after the
 // discovery's deadline and, before round 19, after a dead sibling's own second one. Other databases, and the other loads, are untouched.

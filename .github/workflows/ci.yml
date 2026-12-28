@@ -416,27 +416,39 @@ jobs:
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit
+          - shard: instrumentation-serial-14
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-15
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-16
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-17
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-18
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-19
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-20
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
           - shard: instrumentation-parallel-1
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit
           - shard: instrumentation-parallel-2
-            package: '@bugsee/instrumentation-tests'
-            args: ''
-            browsers: chromium firefox webkit
-          - shard: instrumentation-parallel-3
-            package: '@bugsee/instrumentation-tests'
-            args: ''
-            browsers: chromium firefox webkit
-          - shard: instrumentation-parallel-4
-            package: '@bugsee/instrumentation-tests'
-            args: ''
-            browsers: chromium firefox webkit
-          - shard: instrumentation-parallel-5
-            package: '@bugsee/instrumentation-tests'
-            args: ''
-            browsers: chromium firefox webkit
-          - shard: instrumentation-parallel-6
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit

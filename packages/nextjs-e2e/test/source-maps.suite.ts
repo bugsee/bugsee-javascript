@@ -42,7 +42,8 @@ const inPart = (n: number): typeof describe => (n === part ? describe : elsewher
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = join(here, '..');
-const fixturesRoot = join(pkgDir, '.fixtures');
+// Its own per part: a run of several parts in one checkout would otherwise delete what an earlier one kept.
+const fixturesRoot = join(pkgDir, `.fixtures-source-maps-${part}`);
 const require_ = createRequire(import.meta.url);
 // A file URL: NODE_OPTIONS is split on spaces, so a checkout path containing one would break the raw path.
 const tsxLoader = pathToFileURL(
