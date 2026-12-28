@@ -32,4 +32,3 @@ export const baseConfig: Options = {
   // resolvable import, so it is preserved (or would be stripped) only by accident of not being code.
   removeNodeProtocol: false,
 };
-// temporary: forces a run with no build cache (1)
