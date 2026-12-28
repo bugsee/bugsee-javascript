@@ -74,10 +74,13 @@ const call = <M extends Methods>(
     [method, args] as const,
   ) as never;
 
-const LEGACY = (inspection: Inspection) =>
+const LEGACY = (inspection: Pick<Inspection, 'defaultDatabases'>) =>
   inspection.defaultDatabases.filter((n) => /^bugsee-(capture-|markers-)?[0-9a-f]{8}$/.test(n));
 const clockKeys = (inspection: Inspection) =>
   inspection.storage.filter((k) => k.startsWith('bugsee-legacy-cleanup:'));
+/** What a launch tells `onError` when its delete stays queued behind a connection that another realm still holds (or never answers). */
+const BLOCKED_ERROR =
+  'Error: legacy IndexedDB cleanup: the delete of the drained default databases ended blocked';
 const journalKeys = (inspection: Inspection) =>
   inspection.storage.filter((k) => k.includes(':p:') || k.includes(':t:'));
 
@@ -381,13 +384,36 @@ describe.each(ENGINES)('legacy database cleanup - real $name', (engine) => {
           next = page;
         }
         const again = await call(next, 'run', spec());
-        expect(again.errors).toEqual([]);
+        // The closed (or reloaded) page's connections may not be gone yet, so this launch's delete may be `blocked`: designed behaviour,
+        // told once. In ANY round: with nothing pending the interrupted launch may be cut at the delete; with an incident pending it may be
+        // cut after delivering and removing it but before restarting the clock (or the age passes again during the reload), and then this
+        // launch goes to the delete too.
+        const blocked = again.outcome === 'blocked';
+        expect(again.errors).toEqual(blocked ? [BLOCKED_ERROR] : []);
         expect(again.delivered.filter((d) => d !== 'bundle:inc-N')).toEqual([]); // nothing else is delivered again
         // the incident was delivered by the interrupted run, or by this one: never by neither
         if (pending) expect((await call(next, 'deliveredLog'))['inc-N']).toBeGreaterThanOrEqual(1);
+        if (blocked) {
+          // once those connections are gone a later launch is clean and the databases go: nothing stays stuck, nothing is delivered again
+          const later: string[] = [];
+          await expect
+            .poll(
+              async () => {
+                const run = await call(next, 'run', spec({ minAgeMs: 0 })); // (no age to wait out: one launch starts the clock, the next deletes)
+                later.push(...run.delivered);
+                const defaultDatabases = await call(next, 'listDatabases');
+                return { errors: run.errors, databases: LEGACY({ defaultDatabases }) };
+              },
+              { timeout: 30_000 },
+            )
+            .toEqual({ errors: [], databases: [] });
+          expect(later).toEqual([]);
+        }
         const state = await call(next, 'inspect');
         expect(Object.values(state.legacyKeys).flat()).toEqual([]); // whatever remains is empty
-        expect(['deleted', 'too-young', 'lock-busy', undefined]).toContain(again.outcome);
+        expect(['deleted', 'too-young', 'lock-busy', 'blocked', undefined]).toContain(
+          again.outcome,
+        );
       });
     }
   }, 120_000);
