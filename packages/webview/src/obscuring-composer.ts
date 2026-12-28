@@ -717,6 +717,28 @@ export function createObscuringComposer(opts: {
       };
       hookedRoots.set(root, handler); // weakly: the tracker holds its roots weakly too, a closure per root would pin every discarded one
       root.addEventListener('load', handler, true);
+      if (rootsAreLate) {
+        coverLoaded(root as unknown as QueryRoot);
+      }
+    }
+  };
+  /** Set once the roots there at start are hooked. */
+  let rootsAreLate = false;
+  /** A root first hooked after start may hold a frame that loaded with nothing listening (a root the parser attached,
+   *  #920): an unreadable one that never reported is masked whole until it does. */
+  const coverLoaded = (root: QueryRoot): void => {
+    for (let t = 0; t < FRAME_TAGS.length; t += 1) {
+      const frames = queryAll<ComposerElement>(root, FRAME_TAGS[t] as string);
+      for (let i = 0; i < frames.length; i += 1) {
+        try {
+          const win = frameWindow(frames[i]);
+          if (win != null && documentOf(win) === undefined && !childAreas.has(win)) {
+            markStale(win);
+          }
+        } catch (error) {
+          reportCompose(error);
+        }
+      }
     }
   };
   /** The `<iframe sandbox>` elements (document and known shadow roots) whose sandbox lacks the `allow-scripts` token (#879): such a frame can never run a
@@ -2055,6 +2077,7 @@ export function createObscuringComposer(opts: {
       }
       startFailed = false;
       syncAttachments(); // the child frames already in the page
+      rootsAreLate = true;
       holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected

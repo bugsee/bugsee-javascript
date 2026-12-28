@@ -111,6 +111,7 @@ function setup(
   const listen = (): (() => void) => tracker.onAny((n, p) => seen.push([n, p]));
   return { tracker, win, document, scheduler, zone, onError, navigator, seen, listen };
 }
+const evs = (seen: Array<[string, unknown]>, name: string) => seen.filter(([n]) => n === name);
 afterEach(() => {
   for (const w of wins.splice(0)) resetEnvironmentTracker({ window: w });
 });
@@ -273,8 +274,8 @@ describe('EnvironmentTracker: timezone', () => {
       },
     });
     a.listen();
-    expect(a.onError).toHaveBeenCalledTimes(1);
     expect(a.tracker.current().timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(a.onError).toHaveBeenCalledTimes(1);
   });
 
   it('defaults to Intl + Date and the global timers when no seam is injected', () => {
@@ -292,9 +293,10 @@ describe('EnvironmentTracker: timezone', () => {
       const d = new EnvironmentTracker({ timeZoneId: () => 'UTC', utcOffsetMinutes: () => offset });
       const changes: unknown[] = [];
       d.on('timezone', (e) => changes.push(e));
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(2); // the period, and the wait for the zone id
+      vi.advanceTimersByTime(1_000); // the zone id has been read
       offset = 60;
-      vi.advanceTimersByTime(59_999);
+      vi.advanceTimersByTime(58_999);
       expect(changes).toEqual([]); // not before the default 60 s period
       vi.advanceTimersByTime(1);
       expect(changes).toEqual([
@@ -1621,8 +1623,6 @@ describe('EnvironmentTracker: emitted payloads are copies', () => {
 });
 
 describe('EnvironmentTracker: a failing field keeps its retained value (no fake changes)', () => {
-  const evs = (seen: Array<[string, unknown]>, name: string) => seen.filter(([n]) => n === name);
-
   it('language: one field throwing then recovering emits nothing; a real change afterwards still does', () => {
     const flag = { langFails: false, languagesFail: false };
     const state = { language: 'en', languages: ['en', 'de'] };
@@ -1702,6 +1702,7 @@ describe('EnvironmentTracker: a failing field keeps its retained value (no fake 
       },
     });
     listen();
+    expect(tracker.current().timeZone?.timeZone).toBe('Europe/Kyiv');
     fail.id = true;
     scheduler.tick();
     expect(tracker.current().timeZone).toEqual({ timeZone: 'Europe/Kyiv', utcOffsetMinutes: 120 });
@@ -2170,5 +2171,332 @@ describe('EnvironmentTracker: hints and permissions are read only when asked for
     listen();
     await flush();
     expect(n.permissions.query).toHaveBeenCalled();
+  });
+});
+
+describe('EnvironmentTracker: the zone id waits (#942)', () => {
+  function deferred(env: Partial<EnvironmentEnv> = {}) {
+    const tasks: Array<{ run: () => void; cancelled: boolean }> = [];
+    const timeZoneId = vi.fn(() => zone.id as string);
+    const zone = { id: 'Europe/Kyiv', offset: 120 };
+    const made = setup(undefined, {
+      timeZoneId,
+      utcOffsetMinutes: () => zone.offset,
+      whenIdle: (run) => {
+        const task = { run, cancelled: false };
+        tasks.push(task);
+        return () => {
+          task.cancelled = true;
+        };
+      },
+      ...env,
+    });
+    return { ...made, zone, tasks, timeZoneId };
+  }
+
+  it('is not read at launch; the idle task reads it, and filling it in is not a change', () => {
+    const d = deferred();
+    d.listen();
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    expect(d.tasks).toHaveLength(1);
+    d.tasks[0]?.run();
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+    expect(d.tracker.current().timeZone).toEqual({
+      timeZone: 'Europe/Kyiv',
+      utcOffsetMinutes: 120,
+    });
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+    expect(evs(d.seen, 'timezone')).toEqual([]);
+  });
+
+  it('current() reads it when asked for the zone, once, and only then', () => {
+    const d = deferred({ detectPrivateMode: true });
+    d.listen();
+    const snapshot = d.tracker.current();
+    expect(snapshot.privateMode).toEqual({ private: 'unknown' });
+    expect(snapshot.language).toBeDefined();
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+    expect(d.tasks[0]?.cancelled).toBe(true);
+    d.tasks[0]?.run(); // a scheduler that runs it anyway
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+  });
+
+  it('an offset that changed before the id was read is still reported', () => {
+    const d = deferred();
+    d.listen();
+    d.zone.offset = 180;
+    d.scheduler.tick();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 180, previous: { utcOffsetMinutes: 120 } },
+    ]);
+    expect(d.tasks[0]?.cancelled).toBe(true);
+  });
+
+  it('a task that could not be cancelled reads nothing after a stop, so a restart still reports the change', () => {
+    let task: (() => void) | undefined;
+    const d = deferred({
+      whenIdle: (run) => {
+        task = run;
+        return () => {
+          throw new Error('cannot cancel');
+        };
+      },
+    });
+    d.tracker.on('timezone', () => {})();
+    d.zone.offset = 180;
+    task?.();
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.listen();
+    expect(evs(d.seen, 'timezone')).toHaveLength(1);
+  });
+
+  it('a task or a snapshot from before a reset leaves the new attachment’s read alone', () => {
+    const d = deferred();
+    d.listen();
+    const old = d.tracker.current();
+    d.tracker.reset();
+    d.listen();
+    d.tasks[0]?.run();
+    expect(old.timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.tasks[1]?.run();
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+  });
+
+  it('a snapshot taken while pending reads nothing more once the task has read', () => {
+    const d = deferred();
+    d.listen();
+    const snapshot = d.tracker.current();
+    d.tasks[0]?.run();
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+  });
+
+  it('a snapshot keeps the zone it first answered with', () => {
+    const d = deferred();
+    d.listen();
+    const snapshot = d.tracker.current();
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    d.zone.id = 'Europe/Paris';
+    d.scheduler.tick();
+    expect(d.tracker.current().timeZone?.timeZone).toBe('Europe/Paris');
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+  });
+
+  it('a stop cancels the task, and current() then answers with what was read', () => {
+    const d = deferred();
+    const off = d.tracker.on('timezone', () => {});
+    off();
+    expect(d.tasks[0]?.cancelled).toBe(true);
+    expect(d.tracker.current().timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.listen(); // a restart has a reading to compare with: it reads the whole zone at once
+    expect(d.tasks).toHaveLength(1);
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+    expect(evs(d.seen, 'timezone')).toEqual([]);
+  });
+
+  it('an offset that changed between a stop and a restart is reported with its zone', () => {
+    const d = deferred();
+    d.listen()();
+    d.zone.offset = 180;
+    d.listen();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 180, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
+  it('a listener that unsubscribes during the first reading leaves no wait behind', () => {
+    const nav = { language: 'en' };
+    let failing = true;
+    const d = deferred({
+      navigator: nav,
+      utcOffsetMinutes: () => {
+        if (failing) throw new Error('offset');
+        return 120;
+      },
+      timeZoneId: () => {
+        throw new Error('id');
+      },
+    });
+    d.listen()(); // a language is retained, no time zone
+    failing = true;
+    nav.language = 'de';
+    d.tracker.once('language', () => {});
+    expect(d.tasks).toHaveLength(1);
+  });
+
+  it('a snapshot read after the stop reads nothing, so a restart still reports the change', () => {
+    const d = deferred();
+    const off = d.listen();
+    const snapshot = d.tracker.current();
+    off();
+    d.zone.offset = 180;
+    expect(snapshot.timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.listen();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 180, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
+  it('after the first read of the id, an id that goes away and comes back is reported', () => {
+    const d = deferred();
+    d.listen();
+    d.tasks[0]?.run();
+    d.zone.id = '';
+    d.scheduler.tick();
+    d.zone.id = 'Asia/Tokyo';
+    d.scheduler.tick();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { utcOffsetMinutes: 120, previous: { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 120 } },
+      { timeZone: 'Asia/Tokyo', utcOffsetMinutes: 120, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
+  it('a restart with a whole reading reads at once and compares the zone', () => {
+    const d = deferred();
+    const off = d.listen();
+    d.tasks[0]?.run();
+    off();
+    d.zone.id = 'Asia/Tokyo';
+    d.listen();
+    expect(d.tasks).toHaveLength(1); // nothing left to wait for
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      {
+        timeZone: 'Asia/Tokyo',
+        utcOffsetMinutes: 120,
+        previous: { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 120 },
+      },
+    ]);
+  });
+
+  it('reset() forgets that it was pending, also for a snapshot taken before', () => {
+    const d = deferred();
+    d.listen();
+    const before = d.tracker.current();
+    d.tracker.reset();
+    expect(d.tracker.current()).toEqual({});
+    expect(before.timeZone).toEqual({ utcOffsetMinutes: 120 }); // what was known when it was taken
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+  });
+
+  it('a seam that cannot schedule or cancel is reported, and a refresh still reads the id', () => {
+    const d = deferred({
+      whenIdle: () => {
+        throw new Error('no idle');
+      },
+    });
+    d.listen();
+    expect(d.onError).toHaveBeenCalledTimes(1);
+    d.scheduler.tick();
+    expect(d.tracker.current().timeZone?.timeZone).toBe('Europe/Kyiv');
+    const c = deferred({
+      whenIdle: () => () => {
+        throw new Error('no cancel');
+      },
+    });
+    const off = c.tracker.on('timezone', () => {});
+    off();
+    expect(c.onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a rebind hands over the scheduler of the latest launch', () => {
+    const d = deferred();
+    const whenIdle = vi.fn(() => () => {});
+    d.tracker.rebind({ whenIdle });
+    d.listen();
+    expect(whenIdle).toHaveBeenCalledTimes(1);
+    expect(d.tasks).toHaveLength(0);
+  });
+
+  describe('the default wait', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+    const make = (readyState: string | undefined, window?: object) => {
+      const timeZoneId = vi.fn(() => 'UTC');
+      const tracker = new EnvironmentTracker({
+        timeZoneId,
+        utcOffsetMinutes: () => 0,
+        scheduler: mkScheduler(),
+        document: mkTarget(readyState === undefined ? {} : { readyState }),
+        ...(window !== undefined ? { window } : {}),
+      });
+      return { tracker, timeZoneId, listen: () => tracker.on('timezone', () => {}) };
+    };
+
+    it('waits for load, then for an idle period', () => {
+      const request = vi.fn((_task: () => void, _options: unknown) => 7);
+      const cancel = vi.fn();
+      vi.stubGlobal('requestIdleCallback', request);
+      vi.stubGlobal('cancelIdleCallback', cancel);
+      const window = mkTarget();
+      const m = make('loading', window);
+      const off = m.listen();
+      expect(request).not.toHaveBeenCalled();
+      window.fire('load');
+      window.fire('load'); // one wait per task
+      expect(window.count('load')).toBe(0);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[1]).toEqual({ timeout: 5_000 });
+      off();
+      expect(cancel).toHaveBeenCalledWith(7);
+    });
+
+    it('a browser that throws inside the load dispatch is reported, not thrown at the page', () => {
+      vi.stubGlobal('requestIdleCallback', () => {
+        throw new Error('polyfill');
+      });
+      const window = mkTarget();
+      const onError = vi.fn();
+      const tracker = new EnvironmentTracker(
+        {
+          window,
+          document: mkTarget({ readyState: 'loading' }),
+          scheduler: mkScheduler(),
+          utcOffsetMinutes: () => 0,
+        },
+        onError,
+      );
+      tracker.on('timezone', () => {});
+      expect(() => window.fire('load')).not.toThrow();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stop before load removes its listener', () => {
+      const window = mkTarget();
+      const m = make('interactive', window);
+      const off = m.listen();
+      expect(window.count('load')).toBe(1);
+      off();
+      expect(window.count('load')).toBe(0);
+    });
+
+    it('goes straight to the idle wait on a loaded page, or one with no load to hear', () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestIdleCallback', undefined);
+      for (const m of [make('complete', mkTarget()), make('loading'), make(undefined)]) {
+        const off = m.listen();
+        vi.advanceTimersByTime(999);
+        expect(m.timeZoneId).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(m.timeZoneId).toHaveBeenCalledTimes(1);
+        off();
+      }
+    });
+
+    it('a stop clears the fallback timer', () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestIdleCallback', undefined);
+      const m = make('complete');
+      m.listen()();
+      vi.advanceTimersByTime(5_000);
+      expect(m.timeZoneId).not.toHaveBeenCalled();
+    });
   });
 });

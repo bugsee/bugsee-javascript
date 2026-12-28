@@ -141,6 +141,8 @@ the wrong `k`.
   first. Not derived from `hello.tok`, and distinct from `n` — `n` travels the wire, so sharing them would
   let a script tapping the outgoing stream send commands.
 - **`entry`** — one streamed `CaptureDataEntry`, routed by `t` (§6.4).
+- **Envelope order.** Native may route by text, so the members before the payload are fixed: `n`, `b`, `k`, `t` in an `entry`; `n`, `b`,
+  `k` in a `batch`, followed by `"t":"network"` when every element is a network row. The first `"k":"` of a message is the envelope's.
 - **`batch`** — `{k:"batch","e":[<entry>,…]}` coalescing many entries into one crossing (logs/network can be
   high-volume; one bridge hop beats N). **`batch` carries `entry` messages ONLY** — never `report`s (reports are
   rare + gated, so they cross individually).
@@ -318,9 +320,8 @@ same-origin srcdoc frame):
 3. **Control channel** — `__bugsee_bridge.control` handling config/pause/resume/flush/snapshot(sync rects)/
    setSession/stop. **(Commands DONE: `pause`/`resume` drop+resume the capture stream — incidents still report;
    `flush` awaits the client's pending work; `stop` ejects everything; `snapshot` re-pushes the secure-area rects
-   (slice 4). DEFERRED: `batch`/batching → a perf follow-up — entries currently post immediately, which keeps the
-   timeline live and avoids a flush-latency window. `flush` will additionally drain the capture batch once
-   batching lands.)**
+   (slice 4). `batch` carries the Resource Timing rows of one observer callback (#915), sent as the callback
+   returns; every other entry posts immediately, so nothing waits on a timer and `flush` has no batch to drain.)**
 4. **Obscuring / secure-area source (D10) — DONE.** Ported the legacy secure-input (`input[type=password]` /
    `autocomplete*="cc-"` → `text`) + `.bugsee-hide` (`hidden`) rect tracking as a **read-only** source
    (`obscuring-source.ts` — MutationObserver + window scroll/resize/orientation + document focus/blur; the legacy
@@ -344,6 +345,12 @@ same-origin srcdoc frame):
    only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
    place until the 100 ms sample (83-91 ms measured on the pushed rects, 40-43 ms without the watch). Carrying the left rect in the push
    was tried and dropped: both native hosts discard the pushed payload and pull `snapshot()`.
+   **Held while the document scrolls (#953).** Rebuilding the per-field observers under a scroll, and keeping the plain one,
+   delayed the mask on iOS (mean uncovered per scroll 150 -> 80 ms on 18.5, 201 -> 116 ms on 27.3 with both held). The source's
+   scroll handler calls `hold()` BEFORE it collects: all observers disconnect, the collections arm nothing, and one timer, moved
+   by each event, re-arms them 100 ms after the last (events come 16-20 ms apart; ending early costs one rebuild) with one
+   fresh collection, posted only if something moved. No periodic collection: every scroll event collects, and without events the
+   hold ends.
 5. **Redaction wiring (D3) — DONE.** Webview launch options `networkFilter`/`logFilter`/`breadcrumbFilter`/
    `reportHandler` install into the core `filters` service (via the facade `set*`), so the capture providers +
    the report path run them before crossing. A `redaction-provenance.ts` helper maps each crossing to its `red`

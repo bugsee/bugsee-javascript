@@ -2,6 +2,20 @@ import { isSensitiveInput } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { drainSensitiveTypeFlips, watchSensitiveTypeFlips } from './sensitive-latch-watch';
 
+/** Stand-in platform lists and the length the platform would give each (see `listLength`). */
+const listed = vi.hoisted(() => {
+  const lengths = new WeakMap<object, number>();
+  class NodeList {
+    get length(): number {
+      const n = lengths.get(this);
+      if (n === undefined) throw new TypeError('Illegal invocation');
+      return n;
+    }
+  }
+  (globalThis as { NodeList?: unknown }).NodeList ??= NodeList;
+  return lengths;
+});
+
 type Rec = { attributeName: string; oldValue: string | null; target: unknown };
 
 /** A controllable MutationObserver: `deliver` is the microtask callback, `pending` what `takeRecords` hands over. */
@@ -326,5 +340,44 @@ describe('open shadow roots (#803 item 4)', () => {
     inst.deliver([record] as never);
     expect(inst.observe.mock.calls.filter(([t]) => t === bad.root)).toHaveLength(2);
     expect(inst.observe.mock.calls.filter(([t]) => t === good.root)).toHaveLength(1);
+  });
+});
+
+// A page may replace how a list iterates (#907): the watch walks the records and their node lists by index.
+describe('watchSensitiveTypeFlips reads lists by index', () => {
+  const uniterable = <T>(...items: T[]): T[] =>
+    Object.assign([...items], {
+      [Symbol.iterator]: () => [][Symbol.iterator]() as ArrayIterator<T>,
+    });
+
+  it('latches a flip and observes an added node’s shadow root though the lists iterate as empty', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text');
+    const root = { querySelectorAll: () => [] };
+    const host = { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] };
+    instances[0]?.deliver(
+      uniterable<unknown>(
+        { type: 'attributes', attributeName: 'type', oldValue: 'password', target: input },
+        { type: 'childList', target: {}, addedNodes: uniterable(host), removedNodes: uniterable() },
+      ) as Rec[],
+    );
+    expect(isSensitiveInput(input)).toBe(true);
+    expect(instances[0]?.observe).toHaveBeenCalledWith(root, expect.anything());
+    release();
+  });
+
+  it('counts an added list as core does, not by a `length` the page answers', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const root = { querySelectorAll: () => [] };
+    const host = { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] };
+    const list = { 0: host, length: 0 };
+    listed.set(list, 1);
+    instances[0]?.deliver([
+      { type: 'childList', target: {}, addedNodes: list, removedNodes: [] },
+    ] as unknown as Rec[]);
+    expect(instances[0]?.observe).toHaveBeenCalledWith(root, expect.anything());
+    release();
   });
 });

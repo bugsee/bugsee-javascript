@@ -4,11 +4,26 @@ import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
 // #856 against a REAL DOM: a same-origin child frame no script bubbled for is attached to by its parent.
+
+/** Set by a case that needs many attachments but none of their content: each then costs nothing, the cap and the bookkeeping stay real. */
+const emptyAttachments = vi.hoisted(() => ({ on: false }));
+vi.mock('./frame-attach', async (load) => {
+  const real = await load<typeof import('./frame-attach')>();
+  return {
+    ...real,
+    createFrameAttachments: (opts: Parameters<typeof real.createFrameAttachments>[0]) =>
+      real.createFrameAttachments({
+        ...opts,
+        start: (win, doc) => (emptyAttachments.on ? { stop() {} } : opts.start(win, doc)),
+      }),
+  };
+});
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];
 afterEach(() => {
   for (const c of made.splice(0)) c.stop();
+  emptyAttachments.on = false;
   document.body.innerHTML = '';
 });
 const frameBox = (el: HTMLElement) => {
@@ -287,6 +302,8 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
   });
 
   it('an attach left undone (over the cap) is part of the change gate: the whole-frame answer is PUSHED, not only pulled', async () => {
+    // 64 real attachments (a composer in each) took 16 to 33 s on the CI runner; what is proved here needs only that they count
+    emptyAttachments.on = true;
     const pushed: unknown[][] = [];
     for (let i = 0; i < 64; i += 1) document.body.appendChild(document.createElement('iframe'));
     const { c } = compose({ onCompose: (a: unknown[]) => pushed.push(a) });
