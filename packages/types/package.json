@@ -22,7 +22,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "echo deliberate break, reverted right after && exit 1",
+    "build": "tsup",
     "typecheck": "tsc --noEmit"
   },
   "publishConfig": {
