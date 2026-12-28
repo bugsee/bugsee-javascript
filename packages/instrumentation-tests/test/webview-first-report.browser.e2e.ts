@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Frame, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -126,6 +126,7 @@ describe.each(ENGINES)("#926 a child frame's first report - real $name", (engine
   async function boot(attributes: Record<string, string>, before?: () => void): Promise<Page> {
     release();
     const page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     if (before) await page.addInitScript(before); // runs ahead of the SDK
     await page.addInitScript({
       content: `if(window===window.top){

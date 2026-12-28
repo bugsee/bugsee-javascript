@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, type Shipped } from './webview-shipped';
+import { buildShipped, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -132,7 +132,9 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
   /** The page, the SDK launched in it, scrolled by 100 so that a document-absolute answer differs from a viewport one. */
   async function boot(markup = ''): Promise<Page> {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.setContent(PAGE + markup);
+    await page.evaluate(NATIVE_PULLS);
     // injected as a WebView injects it, through nothing the page's markup can have overridden
     await page.evaluate((code) => {
       const w = window as unknown as { __posts: string[]; BugseeBridge: unknown };
@@ -436,6 +438,8 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
           .filter((m) => m.k === 'secure')
           .map((m) => (typeof m.p === 'string' ? JSON.parse(m.p) : m.p) as Area[]),
       );
+    // the posts are counted here: a pull after each would let the next change post again
+    await run(page, 'window.__noNativePull = true');
     const posted = (await secure()).length;
     await run(
       page,

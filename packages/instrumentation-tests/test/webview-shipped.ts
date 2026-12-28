@@ -129,3 +129,29 @@ export function emulateFloor(win: { eval(code: string): unknown }): string[] {
   })(${JSON.stringify(POST_FLOOR_BUILTINS)})`) as string[];
   return removed;
 }
+
+/**
+ * An init script, added BEFORE the one that defines `window.BugseeBridge`: does what native does with a `secure` message, pull `snapshot()`. Without
+ * it the top frame posts no further `secure` message while one is out (#962). The pull is in a microtask, so that every later change is posted and the
+ * posts can be read as the history of the mask. A test that needs native to stay silent sets `window.__noNativePull`. `setContent` runs no init
+ * script, so a suite that loads its page with it evaluates this again afterwards.
+ */
+export const NATIVE_PULLS = `if (window === window.top && !window.__nativePulls) (function () {
+  window.__nativePulls = true;
+  var bridge;
+  var later = window.queueMicrotask.bind(window);
+  var find = Function.prototype.call.bind(String.prototype.indexOf);
+  Object.defineProperty(window, 'BugseeBridge', {
+    configurable: true,
+    get: function () { return bridge; },
+    set: function (value) {
+      var post = value.post;
+      value.post = function (s) {
+        var result = post.apply(value, arguments);
+        if (find(s, '"k":"secure"') >= 0) later(function () { if (!window.__noNativePull) window.__bugsee_bridge.snapshot(); });
+        return result;
+      };
+      bridge = value;
+    },
+  });
+})();`;

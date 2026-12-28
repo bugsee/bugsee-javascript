@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -94,9 +94,11 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
   /** The page with a cross-origin iframe ALREADY loaded, then the full bundle evaluated into the top frame. */
   async function boot(maskSilentFrames: boolean | undefined): Promise<void> {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.setContent(
       `<!doctype html><body style="margin:0"><iframe id="child" src="${otherOrigin}/first" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
     );
+    await page.evaluate(NATIVE_PULLS);
     await page.waitForFunction(() => document.querySelector('iframe') !== null);
     await page.frames()[1]?.waitForLoadState('load');
     await page.evaluate(() => {

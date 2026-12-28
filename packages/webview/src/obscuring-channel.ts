@@ -13,6 +13,7 @@ import {
 } from './obscuring-source';
 import { ownOptions } from './own-options';
 import { encode, type SecureArea, secureMessage } from './protocol';
+import { createSecureSignal } from './secure-signal';
 import type { ShadowTracker } from './shadow-roots';
 
 // The obscuring CHANNEL — the TOP frame's native I/O for obscuring. It owns
@@ -53,6 +54,11 @@ export interface ObscuringChannelOptions {
   document: ComposerDocument;
   /** Mask every frame that has not reported as a whole (a copy evaluated into a page whose frames loaded earlier). Default off. */
   maskSilentFrames?: boolean;
+  /**
+   * Native takes a `secure` message only as "something changed" and reads the areas with `snapshot()`: while one is unanswered, send no
+   * further one (#962). Default off: every change is posted.
+   */
+  skipWhileSignalled?: boolean;
   /** Window for scroll/resize/orientation + cross-frame bubbles (optional — focus/blur still work without). */
   window?: ComposerWindow;
   /** Monotonic-sequence source, SHARED with the capture store + report path. */
@@ -114,6 +120,10 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
       ? { now: options.now, timeOrigin: options.timeOrigin }
       : (ambient ?? { now: (): number => Date.now(), timeOrigin: 0 });
 
+  const signal =
+    options.skipWhileSignalled === true
+      ? createSecureSignal(() => guard(() => composer.refresh(true), undefined), options.wallNow)
+      : undefined;
   const post = (areas: readonly SecureArea[]): void => {
     bridge.post(
       encode(
@@ -126,6 +136,8 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
         }),
       ),
     );
+    // `HostBridge.post` reports a failed send instead of throwing: that one is a lost signal, which the re-signals cover
+    signal?.sent();
   };
 
   // The TOP-frame composer: own areas + sub-frame bubbles → document-absolute → posted via `post`.
@@ -138,6 +150,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
       isTopFrame: true,
       ...(options.maskSilentFrames === true ? { maskSilentFrames: true } : {}),
       onCompose: post,
+      ...(signal !== undefined ? { signal } : {}),
       ...(options.mutationObserver !== undefined
         ? { mutationObserver: options.mutationObserver }
         : {}),
@@ -164,10 +177,33 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     }
   };
 
+  const emit = (): void => guard(() => composer.refresh(), undefined);
+  // a page restored from the back/forward cache: native may hold another page's areas, and a signal that was out is void
+  const onShow = (event: unknown): void => {
+    const e = event as { persisted?: unknown; isTrusted?: unknown } | undefined;
+    if (e?.persisted === true && e.isTrusted !== false) {
+      emit();
+    }
+  };
+  const listen = (add: boolean): void => {
+    if (signal === undefined) {
+      return;
+    }
+    const win = options.window;
+    win?.[add ? 'addEventListener' : 'removeEventListener']('pageshow', onShow);
+  };
+
   return {
-    start: () => guard(() => composer.start(), undefined),
-    stop: () => guard(() => composer.stop(), undefined),
-    emit: () => guard(() => composer.refresh(), undefined), // the native `snapshot` command re-posts rects
+    start: () => {
+      guard(() => composer.start(), undefined);
+      guard(() => listen(true), undefined);
+    },
+    stop: () => {
+      signal?.pulled();
+      guard(() => listen(false), undefined);
+      guard(() => composer.stop(), undefined);
+    },
+    emit, // the native `snapshot` command re-posts rects
     snapshot: () =>
       guard(() => serializeAreas(composer.snapshot()), serializeAreas([FAIL_CLOSED_FOCUSED_AREA])),
     probe: () =>

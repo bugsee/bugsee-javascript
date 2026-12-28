@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -104,6 +104,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   async function boot(page: Page, html?: string, frameScript = true): Promise<void> {
     if (html !== undefined) await page.setContent(html);
+    await page.evaluate(NATIVE_PULLS);
     await page.evaluate(() => {
       const w = window as unknown as {
         __posts: string[];
@@ -181,6 +182,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
   ])('in %s', (where) => {
     it.each(CASES)('$name: the mask follows', async (test) => {
       const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       const shadow = where === 'a shadow root';
       const framed = where === 'a cross-origin sub-frame';
       const inner = `<body style="margin:0">${markup(test, shadow)}`;
@@ -227,6 +229,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
   // #921: an iframe added after start is masked whole until its report. Its own script then posts its fields, and watches them.
   it('follows a move of a field in a frame that was pending', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -280,6 +283,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     /** The frame script booted with its observers and frame requests counted. */
     async function open(): Promise<{ page: Page; child: ReturnType<Page['mainFrame']> }> {
       const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       await boot(page, HOST, false);
       const child = page.frames()[1] as ReturnType<Page['mainFrame']>;
       await child.evaluate(() => {
@@ -441,6 +445,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('follows a move in a quirks-mode page', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(page, `<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`);
     expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat');
     await page.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
@@ -451,6 +456,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('posts a field moved by a rule while another field animates without end, during and after the sampling window', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">${BASE}@keyframes slide{to{transform:translateX(100px)}}#g{position:absolute;top:400px;left:10px}</style>${FIELD}<input type="password" id="g">`,
@@ -478,6 +484,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       viewport: { width: 400, height: 600 },
       deviceScaleFactor,
     });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     const fields = [
       'top:10.3px;left:7.7px;width:100.5px;height:30.25px',
       'top:80.6px;left:20.4px;transform:scale(1.33) rotate(7deg)',
@@ -564,6 +571,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         hasTouch: true,
       });
       const page = await context.newPage();
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       await boot(
         page,
         `<!doctype html>${meta}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}${content}`,
@@ -588,6 +596,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     [400, 600, 400, 300],
   ])('follows a move after the viewport went from %sx%s to %sx%s', async (w1, h1, w2, h2) => {
     const page = await browser.newPage({ viewport: { width: w1, height: h1 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(page, `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}`);
     await page.setViewportSize({ width: w2, height: h2 });
     await page.waitForTimeout(500);
@@ -601,6 +610,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('follows a move in a quirks-mode page whose html and body both scroll', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<style>html,body{overflow:auto;margin:0}</style><body><style id="s">${BASE}</style>${FIELD}<div style="height:3000px"></div>`,
@@ -614,6 +624,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
   // a 100px field in a 100px box, 40% visible: a move that shows less of it, or more, crosses no fixed threshold
   it.each([95, 25, -35, -10])('follows a partly clipped field moved by %spx', async (by) => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
@@ -632,6 +643,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     [40, -35],
   ])('follows a clipped field at %spx sliding into view by %spx', async (from, by) => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:${from}px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
@@ -644,6 +656,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('follows a move after the clip around a field grew', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
@@ -658,6 +671,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('follows a clipped field moved along the edge that clips it', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
@@ -670,6 +684,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('builds a bounded number of observers for a clip that changes on every frame', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
@@ -719,6 +734,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     ],
   ])('raises no error on a page whose ResizeObserver %s', async (_name, setup, act) => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><div id="box" style="position:relative;height:200px"><input id="f" type="password" style="box-sizing:border-box;width:200px;height:30px"><button id="a" style="position:absolute;left:250px">Show</button><div><div><div id="deep" style="height:5px"></div></div></div></div>`,
@@ -737,6 +753,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('adds no post and no read to a scroll driven by script, frame by frame', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}<div style="height:3000px"></div>`,
@@ -778,6 +795,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         hasTouch: true,
       });
       const page = await context.newPage();
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       await boot(
         page,
         `<!doctype html>${MOBILE}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
@@ -800,6 +818,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it.each([0.75, 1.5])('follows a move in a page zoomed to %s', async (zoom) => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><html style="zoom:${zoom}"><body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
@@ -822,6 +841,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       hasTouch: true,
     });
     const page = await context.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html>${MOBILE}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
@@ -839,6 +859,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('pays nothing for an endless animation elsewhere on the page, past the sampling window', async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(
       page,
       `<!doctype html><body style="margin:0"><style id="s">${BASE}@keyframes slide{to{transform:translateX(100px)}}#g{position:absolute;top:400px;left:10px;width:50px;height:50px}</style>${FIELD}<div id="g">x</div>`,
@@ -859,6 +880,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
 
   it('creates no IntersectionObserver on a page without secure fields', async () => {
     const page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await boot(page, '<!doctype html><body><input type="text"><div style="height:2000px">x</div>');
     await page.evaluate(() => window.scrollTo(0, 100));
     await page.waitForTimeout(400);

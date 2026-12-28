@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -68,10 +68,12 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
   /** A page whose srcdoc iframe carries `sandbox` (null = no attribute) is loaded FIRST, then the bundle is evaluated (maskSilentFrames off). */
   async function boot(sandbox: string | null, inner: string = FORM): Promise<void> {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     const attr = sandbox === null ? '' : ` sandbox="${sandbox}"`;
     await page.setContent(
       `<!doctype html><body style="margin:0"><iframe id="child"${attr} srcdoc="${inner.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
     );
+    await page.evaluate(NATIVE_PULLS);
     await page.frames()[1]?.waitForLoadState('load');
     await page.evaluate(() => {
       const w = window as unknown as { __posts: string[]; BugseeBridge: { post(s: string): void } };
@@ -257,6 +259,7 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
     type How = { sandbox: string } | 'csp' | 'csp-same-origin' | 'csp-top';
     async function bootInjected(how: How, inner: string): Promise<void> {
       page = await browser.newPage();
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
       await page.route('http://slow.test/**', async (route) => {
         await new Promise((r) => setTimeout(r, 700));
         await route.fulfill({

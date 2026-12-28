@@ -4089,6 +4089,7 @@ describe('launch (webview)', () => {
         baseOptions({ global: fake.global, document: dom.document as unknown as Document }),
       );
       console.log('seq-before-secure'); // advances the shared counter first
+      fake.global.__bugsee_bridge?.snapshot(); // native pulled: the next change is posted again
       dom.emit('focus'); // a secure post — must take the NEXT shared seq, not reset to 0
       const log = fake
         .msgs()
@@ -4115,6 +4116,25 @@ describe('launch (webview)', () => {
       dom.emit('focus'); // a tracked change recomputes + posts
       const secure = fake.msgs().find((m): m is SecureMessage => m.k === 'secure');
       expect(secure?.p).toEqual([{ type: 'text', top: 10, left: 11, bottom: 12, right: 13 }]);
+    });
+
+    it('posts no further secure message until native pulls (#962)', async () => {
+      const fake = fakeGlobal();
+      const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
+      track(
+        'tok',
+        baseOptions({ global: fake.global, document: dom.document as unknown as Document }),
+      );
+      const secures = () => fake.msgs().filter((m) => m.k === 'secure').length;
+      await new Promise((r) => setTimeout(r, 5)); // the page's first timer ran
+      const before = secures();
+      dom.emit('focus');
+      dom.emit('focus');
+      expect(secures()).toBe(before);
+      fake.global.__bugsee_bridge?.snapshot();
+      dom.emit('focus');
+      dom.emit('focus');
+      expect(secures()).toBe(before + 1);
     });
 
     it('answers __bugsee_bridge.snapshot() synchronously with the serialized rects (native pull)', () => {
@@ -4156,6 +4176,7 @@ describe('launch (webview)', () => {
           baseOptions({ global: fake.global, document: dom.document as unknown as Document }),
         );
         doc.activeElement = el;
+        fake.global.__bugsee_bridge?.snapshot(); // native pulled: the next change is posted again
         dom.emit('focus'); // the document focus event every focus change already fires
         const focusedPush = fake
           .msgs()
@@ -5904,6 +5925,7 @@ describe('secure views from a SUB-frame still reach native (the frame chain, thr
       }),
     );
 
+    fake.global.__bugsee_bridge?.snapshot(); // native pulled: the next change is posted again
     // The sub-frame's SDK bubbles its viewport rects up (postMessage). Replay that arrival.
     win.emit('message', {
       data: {
