@@ -556,6 +556,20 @@ describe('coverSensitiveLatch (#909)', () => {
     w.release();
   });
 
+  it('keeps nothing from an observer that could not be drained when a cover began', () => {
+    const w = watched();
+    (w.observer as unknown as { takeRecords: () => never }).takeRecords = () => {
+      throw new Error('host');
+    };
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap(); // (what was queued arrives as an ordinary delivery)
+    w.observer.deliver(records);
+    cover.latched();
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
   it('latches the other kept deliveries when one of them cannot be read', () => {
     const w = watched();
     const cover = coverSensitiveLatch(w.target);

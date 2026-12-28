@@ -43,6 +43,8 @@ interface Watch {
   count: number;
   /** Deliveries kept while the watch is covered, oldest first. */
   kept: Array<readonly WatchRecord[]>;
+  /** The observer refused a drain: what it has queued arrives later, so nothing of it is left to a coverer. */
+  undrainable?: boolean;
 }
 
 const watches = new Map<object, Watch>();
@@ -132,7 +134,7 @@ const latchNow = (watch: Watch): void => {
   try {
     latchAll(watch.observer.takeRecords(), watch);
   } catch {
-    /* a host observer that cannot be drained: the delivered records still latch */
+    watch.undrainable = true; // a host observer that cannot be drained: the delivered records still latch
   }
 };
 
@@ -154,7 +156,7 @@ const allInTree = (target: object, records: readonly WatchRecord[]): boolean => 
  * the coverer's alone). Added nodes are not walked then: the coverer hands on the roots it follows.
  */
 const deliver = (target: object, watch: Watch, records: readonly WatchRecord[]): void => {
-  if (!isSensitiveLatchCovered(target) || !allInTree(target, records)) {
+  if (watch.undrainable || !isSensitiveLatchCovered(target) || !allInTree(target, records)) {
     latchAll(records, watch);
     return;
   }
