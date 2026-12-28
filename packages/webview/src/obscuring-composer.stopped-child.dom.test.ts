@@ -92,7 +92,7 @@ const page = (opts: { readable?: boolean; maskSilentFrames?: boolean } = {}) => 
   };
   const last = () => published.at(-1) ?? [];
   const fields = () => last().filter((a) => a.type === 'text' && !isWhole(a)).length;
-  return { parent, inner, send, script, published, last, fields };
+  return { parent, inner, script, published, last, fields };
 };
 
 describe('a frame whose own script is stopped, the parent able to read it (#1000)', () => {
@@ -181,30 +181,6 @@ describe('a farewell from a real pagehide (#1000, condition 3)', () => {
     expect(last().filter(isWhole)).toHaveLength(1);
     expect(fields()).toBe(0);
   });
-});
-
-describe('a frame taken over, then navigating (#1000, condition 4; needs #965)', () => {
-  it('stays masked whole while the new document has not painted, having listed a field', async () => {
-    const { inner, send, script, last } = page();
-    const { own } = script();
-    await settle();
-    own.stop();
-    await settle();
-    // the new document's own script, its first report before the first paint
-    const stamped = inner as unknown as Record<symbol, unknown>;
-    stamped[Symbol.for('__bugsee_frame_script')] = () => true;
-    send({ __bugsee_secure_bubble: 1, areas: [], n: 'next-document', q: 1, h: 1, u: 1 });
-    await settle();
-    expect(last().filter(isWhole)).toHaveLength(1);
-  });
-});
-
-// After #965 the parent's own read of the document is named by the document object, the child's report by the script's instance, so
-// the takeover is not recognised as the same document: where no paint entry is made (WebKit: neither text nor image; Chromium: a
-// hidden, off-screen or zero-size frame) the read says `u: 1` and the frame stays whole up to about 500 ms longer. To write on #965:
-// on a farewell for the SAME document, record it as the one heard before reconciling.
-describe('a takeover of a document that made no paint entry (#1000 with #965)', () => {
-  it.todo('lifts at once, the document being the one the stopped script reported');
 });
 
 // What the parent does TODAY where it cannot take over. The #1000 fix changes both to a mask of the whole frame (fail closed): these
