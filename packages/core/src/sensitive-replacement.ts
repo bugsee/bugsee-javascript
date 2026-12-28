@@ -270,6 +270,7 @@ const inputsIn = (node: unknown): unknown[] => {
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
 const mapKeys = MapCtor.prototype.keys;
+const mapEntries = MapCtor.prototype.entries;
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
@@ -587,11 +588,11 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
  * since the Map last rebuilt its table, which made a large batch slow (#991). Held, an iterator passes each of them once. Every key
  * it yields is deleted at once, so all it has passed is gone and its next one is the oldest left (a key set again goes to the end).
  * Not kept after the call: an old iterator can keep a rebuilt Map's old table, and the nodes in it, alive.
- * All of this needs an iterator that follows its Map, so it is taken with `mapKeys`: what a page does to `Map.prototype.keys`
- * after the SDK loaded has no say.
+ * All of this needs an iterator that follows its Map, so it is taken with `mapKeys` / `mapEntries`: what a page does to those
+ * methods after the SDK loaded has no say. `evicted` is read with its entry, so no `get` can fail to find it.
  */
 interface Oldest {
-  evicted: Iterator<unknown>;
+  evicted: Iterator<[unknown, Added]>;
   under: Iterator<unknown>;
 }
 
@@ -602,8 +603,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
-  const oldNode = oldest.evicted.next().value;
-  const old = mem.evicted.get(oldNode) as Added;
+  const [oldNode, old] = oldest.evicted.next().value as [unknown, Added];
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
   if (under !== undefined && under !== null) {
@@ -632,7 +632,7 @@ const trim = (mem: Memory): void => {
   }
   mem.unclassified = [];
   const oldest: Oldest = {
-    evicted: ReflectApply(mapKeys, mem.evicted, []),
+    evicted: ReflectApply(mapEntries, mem.evicted, []),
     under: ReflectApply(mapKeys, mem.evictedUnder, []),
   };
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)

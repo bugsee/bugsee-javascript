@@ -13,14 +13,17 @@ import {
   useReplacementClock,
 } from './sensitive-replacement';
 
-// The module under test keeps the Map `keys` it finds when it loads, so what counts its calls is put there before the import.
-const keysCalls = vi.hoisted(() => {
-  const real = Map.prototype.keys;
+// The module under test keeps the Map `keys` and `entries` it finds when it loads, so what counts its calls of them is put there
+// before the import.
+const walkCalls = vi.hoisted(() => {
   const log: { books?: unknown[] } = {};
-  Map.prototype.keys = function (this: Map<unknown, unknown>) {
-    log.books?.push(this);
-    return Reflect.apply(real, this, []) as MapIterator<unknown>;
-  } as typeof real;
+  for (const name of ['keys', 'entries'] as const) {
+    const real = Map.prototype[name] as (this: unknown) => never;
+    Map.prototype[name] = function (this: Map<unknown, unknown>) {
+      log.books?.push(this);
+      return Reflect.apply(real, this, []);
+    } as never;
+  }
   return log;
 });
 
@@ -3479,17 +3482,13 @@ describe('the evicted books give up their oldest without a new iterator per evic
 
   /** Every way of walking a Map from its start. */
   const walks = () => {
-    const keys: unknown[] = [];
-    keysCalls.books = keys;
-    const spies = [
-      vi.spyOn(Map.prototype, 'entries'),
-      vi.spyOn(Map.prototype, 'values'),
-      vi.spyOn(Map.prototype, Symbol.iterator),
-    ];
+    const kept: unknown[] = [];
+    walkCalls.books = kept;
+    const spies = [vi.spyOn(Map.prototype, 'values'), vi.spyOn(Map.prototype, Symbol.iterator)];
     return {
-      count: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, keys.length),
+      count: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, kept.length),
       stop: () => {
-        keysCalls.books = undefined;
+        walkCalls.books = undefined;
         for (const spy of spies) spy.mockRestore();
       },
     };
@@ -3514,11 +3513,11 @@ describe('the evicted books give up their oldest without a new iterator per evic
   it('each trim takes its own iterators: none is held over to the next call', () => {
     addEach(empties(3000)); // both evicted books are full from here
     const books: unknown[] = [];
-    keysCalls.books = books;
+    walkCalls.books = books;
     try {
       addEach(empties(3000));
     } finally {
-      keysCalls.books = undefined;
+      walkCalls.books = undefined;
     }
     const ofFullBooks = books.filter((map) => (map as Map<unknown, unknown>).size === 1024);
     expect(new Set(ofFullBooks).size).toBe(2);
@@ -3671,24 +3670,25 @@ describe('the evicted books give up their oldest without a new iterator per evic
     expect(rememberedReplacementCount()).toBe(2000);
   });
 
-  type Keys = (this: Map<unknown, unknown>) => Iterable<unknown>;
-  const real = Map.prototype.keys;
-  it.each<[string, Keys]>([
-    [
-      'a copy',
-      function () {
-        return [...Reflect.apply(real, this, [])][Symbol.iterator]();
-      },
-    ],
-    [
-      'an array',
-      function () {
-        return [...Reflect.apply(real, this, [])];
-      },
-    ],
-    ['nothing', () => [][Symbol.iterator]()],
-  ])('a page that later makes Map keys() hand out %s changes nothing about what is evicted', (_name, fake) => {
-    const keys = vi.spyOn(Map.prototype, 'keys').mockImplementation(fake as never);
+  type Walk = (this: Map<unknown, unknown>) => Iterable<unknown>;
+  const copy = (real: Walk): Walk =>
+    function () {
+      return [...Reflect.apply(real, this, [])][Symbol.iterator]();
+    };
+  const array = (real: Walk): Walk =>
+    function () {
+      return [...Reflect.apply(real, this, [])];
+    };
+  const nothing = (): Walk => () => [][Symbol.iterator]();
+  it.each([
+    ['a copy', copy],
+    ['an array', array],
+    ['nothing', nothing],
+  ])('a page that later makes Map keys() and entries() hand out %s changes nothing about what is evicted', (_name, fake) => {
+    const spies = (['keys', 'entries'] as const).map((name) => {
+      const handOut = fake(Map.prototype[name] as Walk) as never; // of the method as it is BEFORE the spy takes its place
+      return vi.spyOn(Map.prototype, name).mockImplementation(handOut);
+    });
     const nodes = empties(3000);
     const parents = nodes.map(() => div());
     const books = watch();
@@ -3697,12 +3697,24 @@ describe('the evicted books give up their oldest without a new iterator per evic
       addEach(nodes.slice(1500), parents.slice(1500));
     } finally {
       books.stop();
-      keys.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
     expect(places(nodes, books.left)).toEqual(upTo(3000 - 64 - 1024));
     expect(places(parents, books.deleted).filter((place) => place >= 0)).toEqual(
       upTo(3000 - 64 - 1024 - 1024),
     );
+    expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+  });
+
+  it('a page that later makes Map get() answer nothing gets no throw out of an eviction', () => {
+    const nodes = empties(3000);
+    const parents = nodes.map(() => div());
+    const get = vi.spyOn(Map.prototype, 'get').mockImplementation(() => undefined);
+    try {
+      expect(() => addEach(nodes, parents)).not.toThrow();
+    } finally {
+      get.mockRestore();
+    }
     expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
   });
 });
