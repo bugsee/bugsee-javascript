@@ -1,5 +1,5 @@
 import { neverThrow } from '@bugsee/core';
-import { guardedSink } from '@bugsee/util';
+import { guardedSink, NumberIsFinite } from '@bugsee/util';
 import { bindSink } from './pinned-bind';
 import { createSlotList } from './slot-list';
 import { droppedNow } from './unnested-sink';
@@ -99,10 +99,10 @@ export function createFrameSink(opts: {
   const drain = (sink: (raw: string) => void): void => {
     while (ring.length > 0) {
       const row = ring.removeAt(0);
-      // A clock the page broke (it throws, or gives what cannot be subtracted) makes the age unknown: the row is sent, and nothing is
+      // A clock the page broke (it throws, or gives no finite number, then or now) makes the age unknown: the row is sent, and nothing is
       // thrown out of a timer or a page event.
-      const age = neverThrow(() => clock() - row.at) as number;
-      if (!(age > FRAME_RING_MAX_AGE_MS)) {
+      const at = neverThrow(clock) as number;
+      if (!(NumberIsFinite(at) && NumberIsFinite(row.at) && at - row.at > FRAME_RING_MAX_AGE_MS)) {
         send(sink, row.raw); // an older row is dropped: native would discard it, and a stale row must not look current
       }
     }

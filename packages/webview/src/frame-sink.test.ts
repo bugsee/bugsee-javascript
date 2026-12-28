@@ -397,6 +397,17 @@ describe('createFrameSink: a clock the page broke', () => {
       }),
     ],
     ['NaN', () => Number.NaN],
+    ['nothing', () => undefined],
+    ['null', () => null],
+    ['an empty string', () => ''],
+    ['Infinity', () => Number.POSITIVE_INFINITY],
+    ['-Infinity', () => Number.NEGATIVE_INFINITY],
+    [
+      'an exception',
+      () => {
+        throw new Error('page date');
+      },
+    ],
   ])('`Date.now` giving %s, when the row is held or when it is sent: the row is sent, nothing thrown', (_name, value) => {
     for (const bad of ['at push', 'at send']) {
       const got: string[] = [];

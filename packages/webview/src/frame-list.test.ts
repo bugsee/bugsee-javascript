@@ -491,6 +491,8 @@ describe('createFrameList: a clock that fails while a row is added', () => {
     ['gives no number', (): number => Number.NaN],
     ['gives a BigInt', (): number => 5n as unknown as number],
     ['gives nothing', (): number => undefined as unknown as number],
+    ['has gone back', (): number => 10],
+    ['gives -Infinity', (): number => Number.NEGATIVE_INFINITY],
   ];
   const listWith = (h: Harness, read: () => number) =>
     createFrameList(h.global, 50, h.sink, FRAME, 1_700_000_000_000, read);
