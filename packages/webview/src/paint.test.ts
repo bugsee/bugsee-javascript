@@ -169,9 +169,12 @@ describe('awaitPaint (#965)', () => {
     // A window outlives its documents, and each numbers its own frame requests: the next one's may carry the same number.
     it.each([
       ['has another document now', () => ({})],
-      ['refuses to say which it has', (): object => {
-        throw new Error('cross-origin');
-      }],
+      [
+        'refuses to say which it has',
+        (): object => {
+          throw new Error('cross-origin');
+        },
+      ],
     ])('neither asks for a frame nor cancels one where the window %s', async (_, other) => {
       const f = await framed();
       await vi.advanceTimersByTimeAsync(100);
