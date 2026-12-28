@@ -65,7 +65,7 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
       res.setHeader('content-type', 'text/html');
       res.setHeader('cache-control', 'no-store');
       // fixed documents only (never reflect the request)
-      res.end(path === '/old' ? OLD : path === '/new' ? NEW : BODY_OPEN);
+      res.end(path === '/old' ? OLD : path === '/new' || path === '/late' ? NEW : BODY_OPEN);
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address() as AddressInfo;
@@ -99,7 +99,8 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     page = await browser.newPage({ viewport: { width: 420, height: 420 } });
     if (script) {
       await page.addInitScript(
-        `if (window !== window.top && location.protocol !== 'about:') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\n}`,
+        // `/late` gets its script from the test, after the document is there
+        `if (window !== window.top && location.protocol !== 'about:' && location.pathname !== '/late') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\n}`,
       );
     }
     await page.goto(`${origins.own}/`);
@@ -160,5 +161,94 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
       response.writeHead(200, { 'content-type': 'text/css' }).end('html{}');
     }
     await expect.poll(pulled, { timeout: 10_000 }).toEqual([NEW_FIELD]);
+  });
+
+  /** Recorded on an Android 14 phone: the old field whole and unmasked in two pictures this far apart, the frame leaving for an empty page. */
+  const RECORDED_GAP_MS = 79;
+
+  it.each([
+    { name: 'an empty page, scripted frame', target: 'empty', script: true },
+    { name: 'an empty page, read by the parent', target: 'empty', script: false },
+    { name: 'about:blank', target: 'blank', script: true },
+  ])('a reused frame leaving for $name stays masked longer than the gap recorded on a phone', async ({
+    target,
+    script,
+  }) => {
+    await open('own', script);
+    // pulled inside the page, every few ms, from the moment the navigation is asked for
+    const samples = await page.evaluate(
+      (src) =>
+        new Promise<Array<[number, string]>>((resolve) => {
+          const bridge = (window as unknown as { __bugsee_bridge: { snapshot(): string } })
+            .__bugsee_bridge;
+          const out: Array<[number, string]> = [];
+          const start = performance.now();
+          (document.getElementById('f') as HTMLIFrameElement).src = src;
+          const timer = setInterval(() => {
+            const at = performance.now() - start;
+            out.push([at, bridge.snapshot()]);
+            if (at > 2000) {
+              clearInterval(timer);
+              resolve(out);
+            }
+          }, 5);
+        }),
+      target === 'blank' ? 'about:blank' : `${origins.own}/empty`,
+    );
+    /** The old field is covered by the whole frame or by its own rectangle. */
+    const covers = (raw: string): boolean => {
+      const areas = JSON.parse(raw) as unknown[];
+      return [WHOLE, OLD_FIELD].some((area) =>
+        areas.some((a) => (area as { asymmetricMatch(v: unknown): boolean }).asymmetricMatch(a)),
+      );
+    };
+    const lifted = samples.find(([, raw]) => !covers(raw));
+    expect(lifted?.[0]).toBeGreaterThan(RECORDED_GAP_MS);
+    expect(JSON.parse((samples.at(-1) as [number, string])[1])).toEqual([]);
+  });
+
+  it('a parent that looks before the new script has reported does not lift the cover', async () => {
+    await open('own', true);
+    await page.evaluate((src) => {
+      (document.getElementById('f') as HTMLIFrameElement).src = src;
+    }, `${origins.own}/late`);
+    await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    const newFrame = () => page.frames().find((frame) => frame.url().endsWith('/late'));
+    await expect.poll(() => newFrame() !== undefined, { timeout: 10_000 }).toBe(true);
+
+    // the parent reconciles its frames (another one loads) while the new document has said nothing
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const other = document.createElement('iframe');
+          other.style.cssText = 'position:absolute;left:0;top:0;width:10px;height:10px;border:0';
+          other.onload = () => resolve();
+          other.src = '/other';
+          document.body.appendChild(other);
+        }),
+    );
+    const before: unknown[][] = [];
+    for (let i = 0; i < 5; i++) {
+      await page.waitForTimeout(100);
+      before.push(await pulled());
+    }
+    for (const answer of before.splice(0)) {
+      expect(answer, 'before the new script has reported').toContainEqual(WHOLE);
+    }
+    // ...then its script starts and reports, still unpainted
+    await newFrame()?.evaluate(`${frameCode.code}\n;BugseeWebViewFrame.launch();`);
+    for (let i = 0; i < 5; i++) {
+      await page.waitForTimeout(100);
+      before.push(await pulled());
+    }
+    expect(await newFrame()?.evaluate(() => performance.getEntriesByType('paint').length)).toBe(0);
+    for (const answer of before) {
+      expect(answer).toContainEqual(WHOLE);
+    }
+    for (const response of held.splice(0)) {
+      response.writeHead(200, { 'content-type': 'text/css' }).end('html{}');
+    }
+    await expect.poll(pulled, { timeout: 10_000 }).toContainEqual(NEW_FIELD);
+    await expect.poll(async () => (await pulled()).length, { timeout: 10_000 }).toBe(1);
   });
 });
