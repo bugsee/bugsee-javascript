@@ -244,4 +244,4 @@ Importing any of the four on the server **does not** pull `@bugsee/browser` into
 
 ### Review hygiene
 
-All mutations were applied to a `cp` backup and restored from that backup (never `git checkout`). Final `git -C /Users/alexeykarimov/Projects/Bugsee/javascript status --short packages/` is **empty**; the only working-tree entry is `?? docs/review/`, this report's own directory. All framework harnesses ran under the session scratchpad; no network calls were made.
+All mutations were applied to a `cp` backup and restored from that backup (never `git checkout`). Final `git -C <this repository> status --short packages/` is **empty**; the only working-tree entry is `?? docs/review/`, this report's own directory. All framework harnesses ran under the session scratchpad; no network calls were made.

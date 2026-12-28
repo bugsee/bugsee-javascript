@@ -8,14 +8,12 @@ const configs = (Array.isArray(config) ? config : [config]) as Options[];
 const iife = configs.filter((c) => [c.format].flat().includes('iife'));
 
 describe('the IIFE targets of tsup.config.ts', () => {
-  it('builds exactly the two shipped scripts, under the names release-info and exports know', () => {
+  it('builds exactly the three shipped scripts, under the names release-info and exports know', () => {
     const names = iife.flatMap((c) => Object.keys(c.entry as Record<string, string>)).sort();
-    expect(names).toEqual(['bugsee-webview', 'bugsee-webview-frame']);
+    expect(names).toEqual(['bugsee-webview', 'bugsee-webview-frame', 'bugsee-webview-frame-mask']);
     for (const c of iife) {
       const [name] = Object.keys(c.entry as Record<string, string>);
-      expect(`${name}.iife.js`).toBe(
-        name === 'bugsee-webview' ? SHIPPED_SCRIPTS.iife : SHIPPED_SCRIPTS.frame,
-      );
+      expect(Object.values(SHIPPED_SCRIPTS)).toContain(`${name}.iife.js`);
       expect((c.outExtension as () => { js: string })().js).toBe('.iife.js');
     }
   });
@@ -36,6 +34,7 @@ describe('the IIFE targets of tsup.config.ts', () => {
       '**/*',
       '!bugsee-webview.iife.js',
       '!bugsee-webview-frame.iife.js',
+      '!bugsee-webview-frame-mask.iife.js',
       '!*.metafile.json',
     ]);
     for (const c of iife) expect(c.clean).toBe(false);

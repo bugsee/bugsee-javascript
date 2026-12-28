@@ -15,7 +15,7 @@ never uploads maps — this is a build-tool concern.
 
 ## 2. The engine already exists: the Rust `bugsee-cli`
 
-**`bugsee-cli` v0.7.1** (`/Users/alexeykarimov/Projects/Bugsee/bugsee-cli`, binary `bugsee-cli`, npm-distributed via
+**`bugsee-cli` v0.7.1** (`<bugsee>/bugsee-cli`, binary `bugsee-cli`, npm-distributed via
 cargo-dist under the `@bugsee` scope — the `@sentry/cli` model) already does the **entire** pipeline:
 
 - **`bugsee-cli sourcemaps inject <dir…> [--dry-run]`** — injects debug-IDs: appends `//# debugId=<uuid>` to each
