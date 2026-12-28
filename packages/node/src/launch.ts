@@ -1,5 +1,6 @@
 import { tmpdir } from 'node:os';
 import process from 'node:process';
+import { isMainThread } from 'node:worker_threads';
 import {
   createAsyncOriginReporting,
   createConsoleInterceptor,
@@ -169,6 +170,7 @@ import {
   rejectionRaisesUncaught,
   rejectionSetsExitCode,
   releaseSignalToDefault,
+  removeListeners,
   resolveUnhandledRejectionMode,
   type UnhandledRejectionMode,
 } from './process-policy';
@@ -244,6 +246,9 @@ export interface NodeRuntime extends ProcessEvents {
   nextTick?(callback: () => void): void;
   emit?(event: string, ...args: unknown[]): unknown;
   reallyExit?(code: number): void;
+  setUncaughtExceptionCaptureCallback?(callback: null): void;
+  /** Whether this is the main thread. Default: what `node:worker_threads` says (no process carries it). */
+  isMainThread?: boolean;
 }
 
 export interface BugseeLaunchOptions {
@@ -1647,6 +1652,40 @@ function buildLaunch(
       proc.off('exit', restoreExitCode);
       (proc.prependListener ?? proc.on).call(proc, 'exit', restoreExitCode);
     };
+    // In a worker thread `process.exit` ends the thread without an `error` event, so the parent would take the crash for a clean
+    // exit. There the value is thrown again once the report is flushed, with no listener of ours left to catch it: the runtime ends the
+    // worker as it would have without the SDK.
+    const inWorker = !(proc.isMainThread ?? isMainThread);
+    let fatalInWorker = false;
+    const throwOutOfWorker = (thrown: unknown, last: (() => void) | undefined): void => {
+      // None of them would have run: ours reported it already, and the app's either did not exist when it happened or are not given
+      // this (a rejection in Bun, a throwing listener).
+      removeListeners(proc, 'uncaughtException');
+      // A capture callback would be handed the throw and the thread would live: set during the flush, or one Bun gives no rejection.
+      if (hasCaptureCallback()) proc.setUncaughtExceptionCaptureCallback?.(null);
+      (proc.nextTick?.bind(proc) ?? queueMicrotask)(() => {
+        last?.();
+        throw thrown;
+      });
+    };
+    /** Flush, then end the process (or the worker thread) as the fatal `thrown` would have; `last` runs right before a worker's throw. */
+    const endOnFatal = (thrown: unknown, last?: () => void): void => {
+      if (!inWorker) {
+        void client.flush(shutdownTimeoutMs).finally(() => {
+          proc.exit(1);
+        });
+        return;
+      }
+      if (fatalInWorker) return; // the first one is what would have ended the thread
+      fatalInWorker = true;
+      // The thread would end on a drained loop, before the throw and without its `error` event.
+      /* v8 ignore next -- the timer only holds the loop: it is cleared by the time it would fire */
+      const alive = setInterval(() => undefined, shutdownTimeoutMs);
+      void client.flush(shutdownTimeoutMs).finally(() => {
+        clearInterval(alive);
+        throwOutOfWorker(thrown, last);
+      });
+    };
     const onUncaughtException = markOwnHandler((error: unknown): void => {
       // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
       // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
@@ -1671,9 +1710,7 @@ function buildLaunch(
       if (exitsOnUncaught()) {
         holdFatalExitCode();
         drainServerInstrumentation(true); // a held server report must be in the flush that precedes the exit
-        void client.flush(shutdownTimeoutMs).finally(() => {
-          proc.exit(1);
-        });
+        endOnFatal(error);
       }
     });
     if (detectCrash) {
@@ -1708,6 +1745,21 @@ function buildLaunch(
             } catch (error) {
               // A handler that throws is fatal to the runtime, with exit code 7.
               printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
+              if (inWorker) {
+                upgradeOnExit(7); // the thread dies of it: the rejection's report is the crash
+                holdFatalExitCode();
+                // Node runs no `exit` listener after a throwing handler, so none may run on the way out. Bun does.
+                endOnFatal(
+                  error,
+                  isBun
+                    ? undefined
+                    : () => {
+                        flushBuffers(); // the SDK's own `exit` hooks go with them
+                        removeListeners(proc, 'exit');
+                      },
+                );
+                return;
+              }
               // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
               if (proc.reallyExit !== undefined && !isBun) {
                 upgradeOnExit(7); // the SDK's own `exit` hooks are not run either
@@ -1739,22 +1791,23 @@ function buildLaunch(
         // a flush failure must never replace the rejection's own handling
       }
       drainServerInstrumentation(true);
-      void client.flush(shutdownTimeoutMs).finally(() => {
-        // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
-        // is the authority for this path. Composing them looked reasonable — both read as "do not end my
-        // process on the SDK's account" — but it let an exception option silently downgrade `preserve`, which
-        // is the DEFAULT and the only thing keeping a crashing service crashing. Since Node 15 an unhandled
-        // rejection terminates the process, so suppressing the exit here reports 0 to systemd/k8s/CI purely
-        // because the SDK is installed. (The comment that stood here claimed "the uninstrumented equivalent
-        // stays alive" — it does not; it dies.) A host that wants neither path to exit sets
-        // `unhandledRejections:'warn'`, which is exactly what that mode is for.
-        //
-        // …but "Node's outcome" is not a constant. A host running `--unhandled-rejections=warn` (or `none`,
-        // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
-        // kept — the exact inversion of the bug this mode prevents, with the previous workaround
-        // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
-        proc.exit(1);
-      });
+      // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
+      // is the authority for this path. Composing them looked reasonable — both read as "do not end my
+      // process on the SDK's account" — but it let an exception option silently downgrade `preserve`, which
+      // is the DEFAULT and the only thing keeping a crashing service crashing. Since Node 15 an unhandled
+      // rejection terminates the process, so suppressing the exit here reports 0 to systemd/k8s/CI purely
+      // because the SDK is installed. (The comment that stood here claimed "the uninstrumented equivalent
+      // stays alive" — it does not; it dies.) A host that wants neither path to exit sets
+      // `unhandledRejections:'warn'`, which is exactly what that mode is for.
+      //
+      // …but "Node's outcome" is not a constant. A host running `--unhandled-rejections=warn` (or `none`,
+      // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
+      // kept — the exact inversion of the bug this mode prevents, with the previous workaround
+      // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
+      // Where the runtime raises a rejection as an exception it wraps the reason; Bun by default ends with the reason itself.
+      endOnFatal(
+        rejectionRaisesUncaught(proc as RejectionRuntime) ? rejectionAsRaised(reason) : reason,
+      );
     });
     if (detectCrash && rejectionMode !== 'none') {
       proc.on('unhandledRejection', onUnhandledRejection);

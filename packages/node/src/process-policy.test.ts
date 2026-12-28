@@ -13,6 +13,7 @@ import {
   rejectionRaisesUncaught,
   rejectionSetsExitCode,
   releaseSignalToDefault,
+  removeListeners,
   resolveUnhandledRejectionMode,
 } from './process-policy';
 
@@ -22,6 +23,30 @@ const procWith = (listeners: Record<string, unknown[]>): ListenerSource =>
     off: () => {},
     listeners: (event: string) => listeners[event] ?? [],
   }) as unknown as ListenerSource;
+
+describe('removeListeners', () => {
+  it('takes off every listener for the event, a once one too, and leaves other events', () => {
+    const emitter = new EventEmitter();
+    const other = (): void => {};
+    emitter.on(
+      'uncaughtException',
+      markOwnHandler(() => {}),
+    );
+    emitter.on('uncaughtException', () => {});
+    emitter.once('uncaughtException', () => {});
+    emitter.on('exit', other);
+    removeListeners(emitter, 'uncaughtException');
+    expect(emitter.listeners('uncaughtException')).toEqual([]);
+    expect(emitter.listeners('exit')).toEqual([other]);
+  });
+
+  it('does nothing on a process that cannot list or remove', () => {
+    expect(() => removeListeners({}, 'uncaughtException')).not.toThrow();
+    expect(() =>
+      removeListeners({ listeners: () => [() => {}] }, 'uncaughtException'),
+    ).not.toThrow();
+  });
+});
 
 describe('markOwnHandler / foreignListenerCount', () => {
   it('does not count Bugsee’s own listeners as the host’s', () => {

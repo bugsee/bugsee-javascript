@@ -58,6 +58,28 @@ const CASES: ReadonlyArray<
   ['reject', ['--unhandled-rejections', 'warn']],
   // The command line beats NODE_OPTIONS.
   ['reject+alive', [flag('warn')], { NODE_OPTIONS: flag('strict') }],
+  // In a worker thread, what the parent is given counts too (bugsee-javascript#1014).
+  ['worker+throw', []],
+  ['worker+throw+listens', []],
+  ['worker+throw+string+listens', []],
+  ['worker+reject', []],
+  ['worker+reject+alive', []],
+  ['worker+reject+alive+listens', []],
+  ['worker+reject+string+alive+listens', []],
+  ['worker+reject+null+alive+listens', []],
+  ['worker+reject+alive+listens', [flag('strict')]],
+  ['worker+reject+alive+listens', [flag('warn')]],
+  ['worker+throw+own+listens', []],
+  ['worker+reject+own+alive+listens', []],
+  ['worker+throw+caught+alive+listens', []],
+  ['worker+reject+caught+alive+listens', []],
+  ['worker+reject+see+string+alive+listens', []],
+  ['worker+throw+domain+listens', []],
+  ['worker+throw+rethrow+listens', []],
+  ['worker+reject+rethrow+alive+listens', []],
+  ['worker+reject+rethrow+onexit+alive+listens', []],
+  ['worker+reject+capture+alive+listens', []],
+  ['worker+reject+string+alive+listens', [flag('throw')]],
   // Node reads the flag from NODE_OPTIONS, Bun does not.
   ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
 ];
