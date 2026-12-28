@@ -1414,17 +1414,25 @@ function buildLaunch(
       isHandedOver,
     );
     client.addDetectionProvider(uncaughtDetection);
+    const handsRejectionToHost = (): boolean =>
+      rejectionMode === 'preserve' &&
+      // (under `strict` the runtime raised it first, and the exception's own report is the one upgraded)
+      !rejectionIsStrict(proc as RejectionRuntime) &&
+      foreignListenerCount(proc, 'unhandledRejection') === 0 &&
+      hostCatchesRejection();
+    let rejectionDetection: ReturnType<typeof createUnhandledRejectionProvider> | undefined;
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
     if (rejectionMode !== 'none') {
-      client.addDetectionProvider(
-        createUnhandledRejectionProvider(
-          proc,
-          enrichFrames,
-          originReporting,
-          firstFatal(exitsOnRejection),
-        ),
+      rejectionDetection = createUnhandledRejectionProvider(
+        proc,
+        enrichFrames,
+        originReporting,
+        firstFatal(exitsOnRejection),
+        () => clock.monotonicNow(),
+        handsRejectionToHost,
       );
+      client.addDetectionProvider(rejectionDetection);
     }
     client.addDetectionProvider(
       createHangDetectionProvider({
@@ -1692,7 +1700,8 @@ function buildLaunch(
               printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
               // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
               if (proc.reallyExit !== undefined && !isBun) {
-                flushBuffers(); // the SDK's own `exit` flush is not run either
+                upgradeOnExit(7); // the SDK's own `exit` hooks are not run either
+                flushBuffers();
                 proc.reallyExit(7);
               } else proc.exit(7);
             }
@@ -1748,7 +1757,9 @@ function buildLaunch(
     // marker rewrite is synchronous, so the order against the buffer flush below does not matter.
     const upgradeOnExit = (code: unknown): void => {
       // Any other non-zero code is one the host chose.
-      if (!(sdkSetExitCode && code === 1)) uncaughtDetection.upgradeOnExit(code);
+      if (sdkSetExitCode && code === 1) return;
+      uncaughtDetection.upgradeOnExit(code);
+      rejectionDetection?.upgradeOnExit(code);
     };
     if (detectCrash) {
       proc.on('exit', upgradeOnExit);

@@ -1568,6 +1568,63 @@ describe('launch', () => {
       await waitForExit(fp.exit);
     });
 
+    it.each([
+      ['Node', {}, []],
+      ['Bun', { versions: { bun: '1.5.0' } }, ['--unhandled-rejections=throw']],
+    ])('files the crash when the listener a rejection was handed to ends the process: %s', async (_l, over, execArgv) => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { ...over, execArgv });
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => fp.fire('exit', 1)); // `process.exit(1)` in the handler
+      fp.fire('unhandledRejection', new Error('handed over, then fatal'));
+      fp.deferred[0]?.();
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['crash/unhandledrejection']);
+    });
+
+    it('files the crash too when that listener throws on Node, where no exit event follows', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { reallyExit: vi.fn() });
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {
+        throw new Error('the handler failed');
+      });
+      fp.fire('unhandledRejection', new Error('handed over'));
+      fp.deferred[0]?.();
+      await client.flush();
+      expect(issueTypes(transport)).toContain('crash/unhandledrejection');
+    });
+
+    it('does not upgrade a survived exception once a handed-over rejection is the newer event', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {});
+      fp.fire('uncaughtException', new Error('survived'), 'uncaughtException');
+      fp.fire('unhandledRejection', new Error('newer'));
+      fp.deferred[0]?.();
+      fp.fire('exit', 1);
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual([
+        'crash/unhandledrejection',
+        'error/uncaught',
+      ]);
+    });
+
+    it('leaves a rejection the application handles itself an error, whatever ends the process', async () => {
+      const fp = fakeProcess();
+      fp.addHostListener('unhandledRejection');
+      fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.fire('unhandledRejection', new Error('handled by the app'));
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
+    });
+
     // A code set on a rejection the process survived is not an exit of the SDK's: what ends the process later is the host's doing.
     it.each([
       [
