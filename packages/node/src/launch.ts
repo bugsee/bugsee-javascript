@@ -112,6 +112,7 @@ import { type CpuProfiler, createCpuProfiler } from './cpu-profiler';
 import { type CapturedDataStore, ensureSecureDataRoot, resolveDataLocation } from './data-location';
 import { createStampedBundleVerifier, createStampedDebugIdReader } from './debug-id-verifier';
 import {
+  createExitSlot,
   createFatalLatch,
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
@@ -1406,19 +1407,22 @@ function buildLaunch(
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
       nodeTerminatesOnRejection(proc as RejectionRuntime) &&
       !hostCatchesRejection();
+    // Both detectors file reports an exit may turn into the crash; only the newest.
+    const exitSlot = createExitSlot();
     const uncaughtDetection = createUncaughtExceptionProvider(
       proc,
       enrichFrames,
       firstFatal(exitsOnUncaught),
       () => clock.monotonicNow(),
       isHandedOver,
+      exitSlot,
     );
     client.addDetectionProvider(uncaughtDetection);
     const handsRejectionToHost = (): boolean =>
       rejectionMode === 'preserve' &&
       // (under `strict` the runtime raised it first, and the exception's own report is the one upgraded)
       !rejectionIsStrict(proc as RejectionRuntime) &&
-      foreignListenerCount(proc, 'unhandledRejection') === 0 &&
+      foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
       hostCatchesRejection();
     let rejectionDetection: ReturnType<typeof createUnhandledRejectionProvider> | undefined;
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
@@ -1431,6 +1435,7 @@ function buildLaunch(
         firstFatal(exitsOnRejection),
         () => clock.monotonicNow(),
         handsRejectionToHost,
+        exitSlot,
       );
       client.addDetectionProvider(rejectionDetection);
     }
@@ -1691,6 +1696,7 @@ function buildLaunch(
           const deliver = (): void => {
             const raised = rejectionAsRaised(reason);
             handedOver = { reason: raised };
+            rejectionDetection?.delivered(reason);
             if (hasCaptureCallback()) throw raised;
             try {
               proc.emit?.('uncaughtExceptionMonitor', raised, 'unhandledRejection');
@@ -1758,8 +1764,7 @@ function buildLaunch(
     const upgradeOnExit = (code: unknown): void => {
       // Any other non-zero code is one the host chose.
       if (sdkSetExitCode && code === 1) return;
-      uncaughtDetection.upgradeOnExit(code);
-      rejectionDetection?.upgradeOnExit(code);
+      uncaughtDetection.upgradeOnExit(code); // the slot is shared: a rejection's report too
     };
     if (detectCrash) {
       proc.on('exit', upgradeOnExit);

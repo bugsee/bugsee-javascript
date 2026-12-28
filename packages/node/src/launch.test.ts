@@ -1613,6 +1613,61 @@ describe('launch', () => {
       ]);
     });
 
+    it('files as the crash the rejection whose delivery ended the process, not a later one still waiting', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => fp.fire('exit', 1));
+      fp.fire('unhandledRejection', new TypeError('first, delivered'));
+      fp.fire('unhandledRejection', new RangeError('second, still waiting'));
+      fp.deferred[0]?.();
+      await client.flush();
+      const bodies = transport.mock.calls
+        .filter(([url]) => String(url).endsWith('/v2/issues'))
+        .map(([, options]) => JSON.parse((options as HttpRequestOptions).body as string));
+      expect(bodies.map((b) => `${b.type} ${b.summary}`).sort()).toEqual([
+        expect.stringMatching(/^crash .*first, delivered/),
+        expect.stringMatching(/^error .*second, still waiting/),
+      ]);
+    });
+
+    it('upgrades only the newest event: a survived rejection stays an error when a later exception is fatal', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {});
+      fp.fire('unhandledRejection', new Error('survived'));
+      fp.deferred[0]?.();
+      fp.fire('uncaughtException', new Error('then fatal'), 'uncaughtException');
+      fp.fire('exit', 1);
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual([
+        'crash/uncaught',
+        'error/unhandledrejection',
+      ]);
+    });
+
+    it('leaves a rejection a once listener handled an error, though the listener is gone by the time it is asked', async () => {
+      const fp = fakeProcess();
+      const emitter = new EventEmitter();
+      Object.assign(fp.proc, {
+        on: emitter.on.bind(emitter),
+        off: emitter.off.bind(emitter),
+        prependListener: emitter.prependListener.bind(emitter),
+        listeners: emitter.listeners.bind(emitter),
+        rawListeners: emitter.rawListeners.bind(emitter),
+      });
+      emitter.once('unhandledRejection', () => {}); // before launch: it runs, and leaves, ahead of the SDK's own
+      emitter.on('uncaughtException', () => {});
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      emitter.emit('unhandledRejection', new Error('handled by the app'));
+      fp.deferred[0]?.();
+      emitter.emit('exit', 3);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
+    });
+
     it('leaves a rejection the application handles itself an error, whatever ends the process', async () => {
       const fp = fakeProcess();
       fp.addHostListener('unhandledRejection');

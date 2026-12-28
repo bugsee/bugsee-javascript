@@ -119,10 +119,7 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   protected readonly enrichFrames: FrameEnricher | undefined;
   readonly #proc: ProcessEvents;
   readonly #isFatal: FatalPredicate | undefined;
-  // The last report filed as a surviving error: what a non-zero exit may turn into a crash.
-  #pending:
-    | { readonly request: ReportingRequest; readonly init: DetectedInit; readonly at: number }
-    | undefined;
+  readonly #slot: ExitSlot;
   protected readonly now: () => number;
   // Marked as Bugsee-owned so the process policy can tell OUR listeners from the host's — the SDK installs
   // more than one listener per event, so a raw count cannot answer "does the host handle this too?".
@@ -136,9 +133,11 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     enrichFrames?: FrameEnricher,
     isFatal?: FatalPredicate,
     now: () => number = () => performance.now(),
+    slot: ExitSlot = createExitSlot(),
   ) {
     super();
     this.now = now;
+    this.#slot = slot;
     this.#proc = proc;
     this.enrichFrames = enrichFrames;
     this.#isFatal = isFatal;
@@ -181,7 +180,7 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
 
   protected override onStop(): void {
     this.#proc.off(this.event, this.#handler);
-    this.#pending = undefined;
+    this.#slot.pending = undefined;
   }
 
   /** The time, for the upgrade window. A clock that throws costs only the optional upgrade, never the report. */
@@ -193,25 +192,34 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     }
   }
 
-  /** `request` was filed as a surviving error: keep it for {@link upgradeOnExit}. A newer event replaces or drops it. */
-  protected remember(request?: ReportingRequest, init?: DetectedInit, at?: number): void {
-    this.#pending =
-      request !== undefined && init !== undefined && at !== undefined
-        ? { request, init, at }
-        : undefined;
+  /** What would turn `request`, filed as a surviving error, into the crash. `undefined` without a time to bound it by. */
+  protected candidate(
+    request: ReportingRequest,
+    init: DetectedInit,
+    at: number | undefined,
+  ): ExitCandidate | undefined {
+    if (at === undefined) return undefined;
+    return {
+      at,
+      upgrade: () =>
+        this.handleReportingRequest(this.createCrashReport({ ...init, upgradeOf: request })),
+    };
+  }
+
+  /** The newest event the process survived replaces (or, with nothing, drops) what an exit would upgrade. */
+  protected remember(candidate?: ExitCandidate): void {
+    this.#slot.pending = candidate;
   }
 
   upgradeOnExit(code: unknown): void {
-    const pending = this.#pending;
+    const pending = this.#slot.pending;
     if (pending === undefined || typeof code !== 'number' || code === 0) return;
-    this.#pending = undefined;
+    this.#slot.pending = undefined;
     // Bounded: a report still unread long after it was filed (a pipeline backed up behind a slow upload) says nothing about why the
     // process dies now, and an exit that late is more likely someone else's.
     neverThrow(() => {
       if (this.now() - pending.at > UPGRADE_ON_EXIT_WINDOW_MS) return;
-      this.handleReportingRequest(
-        this.createCrashReport({ ...pending.init, upgradeOf: pending.request }),
-      );
+      pending.upgrade();
     });
   }
 
@@ -221,6 +229,21 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
 
 /** How soon after an uncaught exception a non-zero exit still counts as its death (the default flush budget). */
 export const UPGRADE_ON_EXIT_WINDOW_MS = 3000;
+
+/** A report filed as a surviving error, and how to make it the crash. */
+interface ExitCandidate {
+  readonly at: number;
+  readonly upgrade: () => void;
+}
+
+/** The one report an exit may still upgrade: the newest, whichever detector filed it. Shared by both of them. */
+export interface ExitSlot {
+  pending: ExitCandidate | undefined;
+}
+
+export function createExitSlot(): ExitSlot {
+  return { pending: undefined };
+}
 
 type DetectedInit = Omit<ReportingRequestInit, 'source'> & {
   mechanism: 'uncaught' | 'unhandledrejection';
@@ -238,6 +261,9 @@ export type ProcessErrorDetection = DetectionProvider & {
   upgradeOnExit(code: unknown): void;
 };
 
+/** The rejection detector, plus the hook launch calls as it hands a rejection to the host. */
+export type RejectionDetection = DetectionProvider & { delivered(reason: unknown): void };
+
 class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   readonly name = 'node-uncaught-exception';
   readonly controllingOption = BugseeOption.DetectCrash;
@@ -251,16 +277,17 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     isFatal?: FatalPredicate,
     now?: () => number,
     isHandedOver: (thrown: unknown) => boolean = () => false,
+    slot?: ExitSlot,
   ) {
-    super(proc, enrichFrames, isFatal, now);
+    super(proc, enrichFrames, isFatal, now, slot);
     this.#isHandedOver = isHandedOver;
   }
 
   protected onDetected(thrown: unknown): void {
+    // A rejection the SDK handed to the host's handling: already filed, as a rejection, and already the newest.
+    if (this.#isHandedOver(thrown)) return;
     // A newer exception supersedes the pending one FIRST (before anything here can throw): it is the one the process is dying of.
     this.remember();
-    // A rejection the SDK handed to the host's handling: already filed, as a rejection.
-    if (this.#isHandedOver(thrown)) return;
     const detection = ++this.#detections;
     // The window runs from the exception, not from the end of its filing (`before` hooks and marker writes take time).
     const at = this.detectedAt();
@@ -282,7 +309,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
       const request = this.createErrorReport(init);
       this.submit(request);
       // After the submit; and only if no newer exception was detected meanwhile (a nested one is the one the process is dying of).
-      if (detection === this.#detections) this.remember(request, init, at);
+      if (detection === this.#detections) this.remember(this.candidate(request, init, at));
     } else {
       this.submit(this.createCrashReport(init));
     }
@@ -296,6 +323,8 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
   readonly #origins: Pick<AsyncOriginReporting, 'adoptPromise'> | undefined;
 
   readonly #handsToHost: () => boolean;
+  // Filed, and waiting for the hand-over: only then is it what the process may die of.
+  readonly #awaiting = new Map<unknown, ExitCandidate | undefined>();
 
   constructor(
     proc: ProcessEvents,
@@ -304,8 +333,9 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
     isFatal?: FatalPredicate,
     now?: () => number,
     handsToHost: () => boolean = () => false,
+    slot?: ExitSlot,
   ) {
-    super(proc, enrichFrames, isFatal, now);
+    super(proc, enrichFrames, isFatal, now, slot);
     this.#origins = origins;
     this.#handsToHost = handsToHost;
   }
@@ -325,7 +355,6 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
     // A located rejection does not also claim "the code that rejected it cannot be named".
     const description = described.description ?? where ?? unlocatedRejectionLine(value);
     const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
-    this.remember();
     // Asked before the filing, as the type of the report is for an exception: the host's handling still stands as it was.
     let handsToHost = false;
     neverThrow(() => {
@@ -342,8 +371,18 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
     };
     const request = this.createErrorReport(init);
     this.submit(request);
-    // Handed to the host's `uncaughtException` handling: if that ends the process, this is the crash.
-    if (handsToHost) this.remember(request, init, at);
+    if (handsToHost) this.#awaiting.set(thrown, this.candidate(request, init, at));
+  }
+
+  /** `reason` is being handed to the host's `uncaughtException` handling now: if that ends the process, it is the crash. */
+  delivered(reason: unknown): void {
+    this.remember(this.#awaiting.get(reason));
+    this.#awaiting.delete(reason);
+  }
+
+  protected override onStop(): void {
+    super.onStop();
+    this.#awaiting.clear();
   }
 }
 
@@ -354,8 +393,9 @@ export function createUncaughtExceptionProvider(
   isFatal?: FatalPredicate,
   now?: () => number,
   isHandedOver?: (thrown: unknown) => boolean,
+  slot?: ExitSlot,
 ): ProcessErrorDetection {
-  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal, now, isHandedOver);
+  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal, now, isHandedOver, slot);
 }
 
 /** Detect `unhandledRejection` and report it as an error. */
@@ -366,6 +406,15 @@ export function createUnhandledRejectionProvider(
   isFatal?: FatalPredicate,
   now?: () => number,
   handsToHost?: () => boolean,
-): ProcessErrorDetection {
-  return new UnhandledRejectionProvider(proc, enrichFrames, origins, isFatal, now, handsToHost);
+  slot?: ExitSlot,
+): RejectionDetection {
+  return new UnhandledRejectionProvider(
+    proc,
+    enrichFrames,
+    origins,
+    isFatal,
+    now,
+    handsToHost,
+    slot,
+  );
 }
