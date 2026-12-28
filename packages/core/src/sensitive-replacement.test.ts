@@ -3729,6 +3729,19 @@ describe('the evicted books give up their oldest without a new iterator per evic
     expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
   });
 
+  it('a page that later makes Map delete() do nothing gets no throw, however many adds share a parent', () => {
+    addEach(empties(2300)); // the trace book is full
+    const remove = vi.spyOn(Map.prototype, 'delete').mockImplementation(() => false);
+    try {
+      expect(() => {
+        for (let i = 0; i < 3; i += 1)
+          latchSensitiveReplacements([addition(div(), ...empties(3000))]);
+      }).not.toThrow();
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
   it('a page that later makes a Map iterator step twice at a time gets no throw and no extra growth', () => {
     const proto = Object.getPrototypeOf(new Map().keys()) as { next: (this: unknown) => unknown };
     const real = proto.next;
@@ -3903,6 +3916,21 @@ describe('a page Map that was there before the SDK loaded (#991)', () => {
 
   it('a bound Map, which has no prototype, loads and latches', async () => {
     const page = await load(NativeMap.bind(null) as MapConstructor);
+    const nodes = Array.from({ length: 3000 }, () => div());
+    expect(() => page.latchSensitiveReplacements([addition(div(), ...nodes)])).not.toThrow();
+    expect(page.rememberedReplacementCount()).toBeGreaterThanOrEqual(64 + 1024);
+  });
+
+  it('a Map whose entries() cannot be read off the prototype loads and latches', async () => {
+    const PageMap = pageMap({});
+    Object.defineProperty(PageMap.prototype, 'entries', {
+      configurable: true,
+      get(this: Map<unknown, unknown>) {
+        void this.size; // throws unless `this` is a real Map, as the prototype is not
+        return entries;
+      },
+    });
+    const page = await load(PageMap);
     const nodes = Array.from({ length: 3000 }, () => div());
     expect(() => page.latchSensitiveReplacements([addition(div(), ...nodes)])).not.toThrow();
     expect(page.rememberedReplacementCount()).toBeGreaterThanOrEqual(64 + 1024);

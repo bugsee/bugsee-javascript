@@ -269,19 +269,20 @@ const inputsIn = (node: unknown): unknown[] => {
 
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
-const mapEntries = MapCtor.prototype?.entries; // (a bound `Map` has no prototype)
 /**
- * The `next` of a Map iterator, kept at load for the iterators `trim` holds (see Oldest), or undefined when the Map that was there
- * then does not answer as a held iterator needs: each call the next entry left, past what was deleted, reaching what was added.
+ * A Map's `entries` and its iterators' `next`, kept at load for the iterators `trim` holds (see Oldest), or undefined when the Map
+ * that was there then does not answer as a held iterator needs: each call the next entry left, past what was deleted, reaching what
+ * was added. Everything is read inside the `try`: the page's Map may be anything, and loading must not fail on it.
  */
-const heldNext = ((): Iterator<unknown>['next'] | undefined => {
+const heldWalk = (() => {
   try {
+    const entries = MapCtor.prototype.entries;
     const next = new MapCtor().entries().next; // of an empty Map's: it has to read the iterator it is applied to
     const map = new MapCtor<number, number>();
     map.set(1, 1);
     map.set(0, 0);
     map.set(2, 2);
-    const held = ReflectApply(mapEntries, map, []);
+    const held = ReflectApply(entries, map, []);
     map.delete(0); // ahead of the iterator: it must be passed over
     for (let key = 1; key < 4; key += 1) {
       if ((ReflectApply(next, held, []).value as number[])[0] !== key) {
@@ -290,7 +291,7 @@ const heldNext = ((): Iterator<unknown>['next'] | undefined => {
       map.delete(key);
       map.set(3, 3);
     }
-    return next;
+    return { entries, next };
   } catch {
     return undefined;
   }
@@ -612,18 +613,18 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
  * iterator per eviction steps over every entry deleted since the Map last rebuilt its table, which made a large batch slow (#991).
  * Held, an iterator passes each of them once. Every key it yields is deleted at once, so all it has passed is gone and its next one
  * is the oldest left (a key set again goes to the end). Not kept after the call: an old iterator can keep a rebuilt Map's old table,
- * and the nodes in it, alive. It is made and stepped with `mapEntries` and `heldNext`, so what a page does to those after the SDK
- * loaded has no say. Without `heldNext` each eviction reads the book from its start again.
+ * and the nodes in it, alive. It is made and stepped with `heldWalk`, so what a page does to those methods after the SDK loaded has
+ * no say. Without it each eviction reads the book from its start again.
  */
 type Oldest = { [book in 'evicted' | 'evictedUnder']?: Iterator<[unknown, unknown]> };
 
 /** The oldest [key, value] of `mem[book]`, a book over its bound. */
 const oldestOf = (mem: Memory, book: keyof Oldest, oldest: Oldest): [unknown, unknown] => {
-  if (heldNext === undefined) {
+  if (heldWalk === undefined) {
     return mem[book][Symbol.iterator]().next().value as [unknown, unknown];
   }
-  oldest[book] ??= ReflectApply(mapEntries, mem[book], []) as Iterator<[unknown, unknown]>;
-  return ReflectApply(heldNext, oldest[book], []).value as [unknown, unknown];
+  oldest[book] ??= ReflectApply(heldWalk.entries, mem[book], []) as Iterator<[unknown, unknown]>;
+  return ReflectApply(heldWalk.next, oldest[book], []).value as [unknown, unknown];
 };
 
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
@@ -641,7 +642,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(oldestOf(mem, 'evictedUnder', oldest)[0]); // bounded: past this the oldest trace is let go
+      mem.evictedUnder.delete(oldestOf(mem, 'evictedUnder', oldest)?.[0]); // (run out only if `delete` does nothing) // bounded: past this the oldest trace is let go
     }
   }
 };
