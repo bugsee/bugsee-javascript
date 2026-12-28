@@ -262,9 +262,35 @@ function redactDocument(text: string, options?: ShapeRedactionOptions): string {
 /** A key and its colon wherever they stand, quoted or bare. The lengths are bounded, so the scan is linear (no lookbehind: WebKit 15). */
 const ANY_KEY =
   /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
-/** A value the pair pass replaces whole (or none), followed by nothing but the end, a closing bracket or the next pair. */
-const FLAT_VALUE =
-  /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*(?=$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:))/y;
+/** A value the pair pass replaces whole (or none) and the blanks after it. It always matches, so nothing is retried. */
+const FLAT_VALUE = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*/y;
+/** What may follow such a value: the end, a closing bracket or the next pair. */
+const AFTER_VALUE =
+  /$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:)/y;
+/** An escape, a quote with the colon behind it if there is one, or a run of key characters longer than {@link ANY_KEY} reads. */
+const LONG_KEY_PART = /\\[^]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
+
+/** Whether a key too long for {@link ANY_KEY} is a sensitive one: the text between two quotes of a kind, or one long bare word. */
+function holdsLongSensitiveKey(body: string): boolean {
+  const opened: Record<string, number> = ObjectCreate(null);
+  for (const part of body.matchAll(LONG_KEY_PART)) {
+    const [text, quote, quoteColon, bareColon] = part;
+    let key: string | undefined;
+    if (quote !== undefined) {
+      const from = opened[quote];
+      opened[quote] = part.index + 1;
+      if (quoteColon !== undefined && from !== undefined && part.index - from > 128) {
+        key = body.slice(from, part.index);
+      }
+    } else if (bareColon !== undefined) {
+      key = text;
+    }
+    if (key !== undefined && isSensitiveJsonKey(key)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** A key as JSON reads it: `\u0074oken` is `token`. */
 function isSensitiveJsonKey(key: string): boolean {
@@ -275,12 +301,23 @@ function isSensitiveJsonKey(key: string): boolean {
   );
 }
 
+/** Whether the value at `at` is a whole flat one. */
+function endsFlat(body: string, at: number): boolean {
+  FLAT_VALUE.lastIndex = at;
+  FLAT_VALUE.test(body);
+  AFTER_VALUE.lastIndex = FLAT_VALUE.lastIndex;
+  return AFTER_VALUE.test(body);
+}
+
 /**
  * Whether the pair pass cannot be sure of the value of some sensitive key: it does not see the key (no `{` or `,` before it, a dash in a
  * bare one), or the value is not a whole flat one with a next pair or a closing bracket after it (an object, a list, a string that never
  * ends, text left behind).
  */
 function holdsUnmaskable(body: string): boolean {
+  if (holdsLongSensitiveKey(body)) {
+    return true;
+  }
   ANY_KEY.lastIndex = 0;
   for (let found = ANY_KEY.exec(body); found !== null; found = ANY_KEY.exec(body)) {
     const bare = found[3];
@@ -298,8 +335,7 @@ function holdsUnmaskable(body: string): boolean {
     if (bare !== undefined && running && !body.slice(at + 1, found.index).includes('\n')) {
       continue;
     }
-    FLAT_VALUE.lastIndex = ANY_KEY.lastIndex;
-    if (!opens || bare?.includes('-') === true || !FLAT_VALUE.test(body)) {
+    if (!opens || bare?.includes('-') === true || !endsFlat(body, ANY_KEY.lastIndex)) {
       return true;
     }
   }

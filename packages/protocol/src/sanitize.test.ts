@@ -1249,6 +1249,59 @@ describe('sanitizeBody — fails closed', () => {
 });
 
 // What goes out of a JSON-shaped body that is no JSON document: the whole body only where the text pass cannot be sure of the value.
+describe('sanitizeBody — unparseable JSON, very long keys', () => {
+  const long = 'x'.repeat(130);
+  it.each([
+    ['ending in the word', `{"${long}_password":{"a":"p4ss"},"n":NaN}`],
+    ['starting with it', `{"password_${long}":["p4ss"],"n":NaN}`],
+    ['single-quoted, blanks before the colon', `{'password_${long}' : {"a":"p4ss"},}`],
+    ['with an escaped quote inside', `{"password_\\"${long}":{"a":"p4ss"},}`],
+    ['bare', `{password_${long}:{"a":"p4ss"},}`],
+  ])('does not send the secret: %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+
+  it('leaves a key of 128 characters to the usual reading', () => {
+    const key = `password${'x'.repeat(120)}`;
+    expect(sanitizeBody(`{"${key}":"p4ss",}`, 'application/json')).toBe(`{"${key}":"${REDACTED}",}`);
+  });
+
+  it.each([
+    `{"${long}":{"a":1},"n":NaN}`,
+    `{"password":"p4ss","n":"${long}",}`,
+    `{"a":"password ${long}","n":NaN}`,
+    `{"password":"p4ss","${long}":1,}`,
+    `{"password":"p4ss", ${long}: 1,}`,
+    `{"a":"password","b":"${long}",}`,
+  ])('still reads a body with other long texts: %s', (body) => {
+    const out = sanitizeBody(body, 'application/json');
+    expect(out).not.toBe(REDACTED);
+    expect(out).toContain(long);
+  });
+});
+
+describe('sanitizeBody — unparseable JSON, linear scans', () => {
+  it.each([
+    ['quotes and colons', (n: number) => `{${'":'.repeat(n / 2)}`],
+    ['long quoted segments', (n: number) => `{"${'x'.repeat(n)}`],
+    ['long words', (n: number) => `{${`${'w'.repeat(200)} `.repeat(n / 200)}`],
+    ['blanks after a quote', (n: number) => `{"a"${' '.repeat(n)}`],
+    ['a long unquoted value', (n: number) => `{,password:${'!'.repeat(n)}`],
+  ])(
+    'stays linear: %s',
+    (_what, build) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
 describe('sanitizeBody — unparseable JSON, case by case', () => {
   const R = REDACTED;
   it.each([
