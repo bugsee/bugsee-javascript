@@ -532,7 +532,9 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
         originalLine: number;
       };
       const source = map.sources.indexOf(entry.originalSource);
-      expect(map.sourcesContent[source]?.split('\n')[entry.originalLine], literal).toContain(literal);
+      expect(map.sourcesContent[source]?.split('\n')[entry.originalLine], literal).toContain(
+        literal,
+      );
     }
     expect(mask.code).not.toContain('//# sourceMappingURL');
   });
