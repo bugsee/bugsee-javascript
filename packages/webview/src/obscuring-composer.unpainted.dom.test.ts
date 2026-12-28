@@ -201,6 +201,19 @@ describe("a parent and a frame script's unpainted document (#965)", () => {
     expect(c.snapshot()).toEqual([PLACED_A]);
   });
 
+  // A report posted just before the navigation committed is handled when the window already shows the next document.
+  it('does not take a late report of the old document for the new one', () => {
+    const f = reusedWindowFrame(false);
+    f.state.readable = false;
+    const { c } = compose();
+    bubble(f.win, [A], false, { n: 'one', q: 1 });
+    f.state.readable = true;
+    f.state.doc = document.implementation.createHTMLDocument('d2');
+    bubble(f.win, [A], true, { n: 'one', q: 2 }); // the old one's last report
+    bubble(f.win, [], true, { n: 'two', q: 1, u: 1 });
+    expect(c.snapshot()).toContainEqual(whole);
+  });
+
   it('takes the script of a document the parent read first for the same document', () => {
     const f = reusedWindowFrame();
     const { c } = compose();
@@ -333,6 +346,21 @@ describe('a frame script and its unpainted document (#965)', () => {
     expect(paint.waits.map((w) => w.stopped)).toEqual([true, false]);
     c.stop();
     expect(paint.waits.map((w) => w.stopped)).toEqual([true, true]);
+  });
+
+  it('marks the whole-frame answer of a failed post too', () => {
+    const sent: Array<{ u?: unknown }> = [];
+    let refused = false;
+    const postMessage = (m: { u?: unknown }) => {
+      if (!refused) {
+        refused = true;
+        throw new Error('gone');
+      }
+      sent.push(m);
+    };
+    const { c } = child({ onError: () => {} }, { parent: { postMessage } });
+    c.start();
+    expect(sent[0]?.u).toBe(1);
   });
 
   it('asks about the window it runs for, not the stand-in an attachment gives it', () => {

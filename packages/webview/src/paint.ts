@@ -20,12 +20,16 @@ export interface PaintWait {
 export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintWait | undefined {
   let waiting = true;
   let loadedPolls = 0;
+  // the object too is taken now: `window.performance` is replaceable, and a stand-in would read as painted
+  let timeline: unknown;
+  try {
+    timeline = (win as { performance: unknown }).performance;
+  } catch {
+    return undefined;
+  }
   const painted = (): boolean => {
     try {
-      const { performance } = win as { performance: unknown };
-      return (
-        ReflectApply(rawEntries as (t: string) => unknown[], performance, ['paint']).length > 0
-      );
+      return ReflectApply(rawEntries as (t: string) => unknown[], timeline, ['paint']).length > 0;
     } catch {
       return true;
     }

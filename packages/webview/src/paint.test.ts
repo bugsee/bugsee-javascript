@@ -93,7 +93,23 @@ describe('awaitPaint (#965)', () => {
     expect(awaitPaint(f.win, f.doc, vi.fn())?.pending()).toBe(true);
   });
 
+  it('keeps reading the timeline it found where the page replaces `window.performance`', async () => {
+    const awaitPaint = await load();
+    const f = frame();
+    const wait = awaitPaint(f.win, f.doc, vi.fn());
+    f.win.performance = {} as FakePerformance;
+    expect(wait?.pending()).toBe(true);
+  });
+
   it.each([
+    [
+      'the window refuses its performance',
+      {
+        get performance(): never {
+          throw new Error('no');
+        },
+      },
+    ],
     ['there is no window', undefined],
     ['the window has no performance', {}],
   ])('waits for nothing where %s', async (_, win) => {

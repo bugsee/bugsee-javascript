@@ -671,20 +671,30 @@ export function createObscuringComposer(opts: {
   const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
-  /** Per window, the document whose secure fields may be on screen: the last one that listed any and had painted (the first one, whether or not). */
+  /** Masked whole until a report newer than the last one heard: another instance, or a later counter. */
+  const holdStale = (win: object): void => {
+    loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
+    staleWins.add(win);
+  };
+  /** Per window, the document whose secure fields may be on screen: the last one that listed any and had painted (the first one, whether or not).
+   *  Named by its script's instance, or by the document itself where this frame reads it: a late report of the old one must not name the new. */
   const shownDocs = new WeakMap<object, unknown>();
   /** Takes note of a report, and answers whether it is from a NEW document that has not painted (`u: 1`) over one that listed fields (#965): the old
    *  pixels may still be on screen, so the frame is, or stays, masked whole until a report without the mark. */
-  const heldUnpainted = (u: unknown, win: object, id: unknown, listed: boolean): boolean => {
-    const held = u === 1 && shownDocs.has(win) && shownDocs.get(win) !== id;
+  const heldUnpainted = (
+    u: unknown,
+    win: object,
+    n: unknown,
+    doc: unknown,
+    listed: boolean,
+  ): boolean => {
+    const shown = shownDocs.get(win);
+    const held = u === 1 && shownDocs.has(win) && shown !== n && shown !== doc;
     if (held) {
-      if (!staleWins.has(win)) {
-        loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
-        staleWins.add(win);
-      }
+      holdStale(win);
     } else if (listed) {
-      shownDocs.set(win, id);
-    } else if (u !== 1) {
+      shownDocs.set(win, n ?? doc);
+    } else {
       shownDocs.delete(win);
     }
     return held;
@@ -702,8 +712,7 @@ export function createObscuringComposer(opts: {
       if (!silent && !holds(sandboxedFrames(), target as ComposerElement)) {
         return; // only a frame that is masked until it reports can go stale (every frame under maskSilentFrames, a sandboxed one always)
       }
-      staleWins.add(win);
-      loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
+      holdStale(win);
       source.invalidate();
       emit();
     } catch (error) {
@@ -1495,9 +1504,8 @@ export function createObscuringComposer(opts: {
             if (attachments.isCurrent(win, documentOf(win))) {
               break; // a late one (another process): the parent already reads the document shown now, and nothing would lift the mask on a page that stays as it is
             }
-            staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
-            loadMark.set(win as object, { n: data.n, q: reportedSeq.get(win as object) ?? -1 });
+            holdStale(win as object);
             source.invalidate();
             emit();
             break;
@@ -1557,7 +1565,7 @@ export function createObscuringComposer(opts: {
     const mark = loadMark.get(win);
     // the mask of a frame whose document loaded again lifts only for a report that is provably not the old document's: a NEW instance, or one sent after that load
     if (
-      !heldUnpainted(data.u, win, doc ?? reported, data.areas.length > 0) &&
+      !heldUnpainted(data.u, win, reported, doc, data.areas.length > 0) &&
       staleWins.has(win) &&
       mark !== undefined &&
       (reported !== mark.n || (seq !== undefined && seq > mark.q))
@@ -1628,8 +1636,7 @@ export function createObscuringComposer(opts: {
     if (!childAreas.has(win)) {
       childAreas.set(win, []); // (a frame element is found through its window: the entry makes the compose and the layout check look at it)
     }
-    staleWins.add(key);
-    loadMark.set(key, { n: reportedInstance.get(key), q: reportedSeq.get(key) ?? -1 });
+    holdStale(key);
     source.invalidate();
     emit();
   };
@@ -1666,7 +1673,7 @@ export function createObscuringComposer(opts: {
               const data = message as { areas?: unknown; u?: unknown } | null;
               const key = win as object;
               const listed = ArrayIsArray(data?.areas) && data.areas.length > 0;
-              if (!heldUnpainted(data?.u, key, doc, listed)) {
+              if (!heldUnpainted(data?.u, key, undefined, doc, listed)) {
                 staleWins.delete(key); // the parent reads this document itself: nothing silent about it
               }
               if (unheard.get(win as object)?.doc !== doc) {
