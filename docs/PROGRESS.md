@@ -6,6 +6,64 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-28 — webview: a masking-only sub-frame script (#927, option 1)
+
+`bugsee-webview-frame-mask.iife.js` (#966) has the same `BugseeWebViewFrame.launch` global and masking code as the full sub-frame script and no network capture: 49,879 B raw / 18,972 gzip against 106,865 / 39,199. Given `capture`, it reports through `onError` and does not start it. Exported as `./frame-mask-iife` (+ `.sha256`), `files.frameMask` in the release manifest. For hosts that do not capture network traffic in frames.
+
+## 2026-12-28 — webview: cheaper latching of replaced password fields (#955, #968)
+
+The masking path walks record and node lists by index, with the platform's `NodeList` length (#955). While the obscuring source observes, it covers the browser's latch watch (`core/src/sensitive-latch-cover.ts`), so a replaced field is latched once (#968). The source must stay a superset: the watch still latches what is queued when a cover begins or ends, anything outside the document tree, every drain, and everything from an observer that cannot be drained; the source hands it each shadow root. Latch time on an Android phone, ms per load: 57 to 30 (#955) to 20 (#968, measured before its last fixes).
+
+**Tried and dropped, do not try again without new evidence** (Android, load ms, ordinary page / 80 rows: base 616 / 527, #955+#968 584 / 516, beta.11 554 / 496):
+
+- A lazy log of added nodes for the latch: 581 / 514, nothing measurable, and opening it costs its own time.
+- Skipping the frame re-check on `load` of a non-frame element: nothing measurable.
+- The rest of the gap to beta.11 is masking work beta.11 did not have (`launch()` about 5 ms, the source's re-scan about 5, frame re-checks 3-6) and noise; no compile or evaluation cost was found. Candidate 3's load times decide whether to look again.
+
+## 2026-12-28 — trackers: the time zone id is not read at launch (#942)
+
+The first `Intl` use of a process costs about 9 ms on a CPU slowed 6x. The first reading takes the UTC offset only; the id is read after `load` when idle, or when `current()` or a refresh asks. Nothing on the wire changes.
+
+## 2026-12-28 — webview: secure-field observers are held while the document scrolls (#953)
+
+Rebuilding the per-field observers of #913 during a sub-frame's own scroll delayed the mask on iOS. They are disconnected on a scroll event and armed again 100 ms after the last one, after one fresh collection. A style rule that moves a field between the last scroll event and the release is posted up to 100 ms later. The iOS figures (PR #956) are from stub builds.
+
+## 2026-12-28 — webview: resource rows of one callback leave as one `batch` (#915, part)
+
+Top frame only, no timer and no queue; at most 200,000 UTF-16 units and 500 entries a message (iOS drops the rows past 1,000). On an Android phone a 100-file page loads in 1450 ms instead of 1576 (measured on an earlier build of #950). HTTP `complete` rows must not be delayed: Android ends a request's span when the first one arrives.
+
+## 2026-12-28 — webview: fields in declarative shadow roots on a streamed page are masked (#920)
+
+`<template shadowrootmode>` attaches a root with no mutation and no `attachShadow` call, so while a document is loading the obscuring source sweeps it every 100 ms and once when parsed (longest bare time about 100 ms plus a sweep). A walk of the parser's open path was tried and rejected (missed hosts, retained removed DOM, cost grew per batch). A frame in a root first hooked after start that is unreadable and never reported is masked whole until it reports. Closed declarative roots are unreachable; a `document.open()` rewrite after load is not swept again.
+
+## 2026-12-28 — webview: the reads the mask depends on are the platform's; a push path that throws masks the frame (#907)
+
+A replaced built-in, a page global (`var scrollX = 0`) or a named element (`<img name="querySelectorAll">`) could move a mask, drop a field or empty `snapshot()` with nothing thrown. `packages/webview/src/dom-reads.ts` now takes, when the script loads, the members whose replacement fails silently. What only throws is left to a net on the push path: the whole frame is posted until a collection succeeds. Not covered, by decision: built-ins replaced before our script runs (no hidden-frame copy, no canary). In new code on this path use `rectOf` / `frameWindow` / `queryAll` and no `push` / `map`.
+
+## 2026-12-28 — util: a built-in a library replaced before load does not break masking (#944)
+
+Some `@bugsee/util` aliases are checked once at load, by behaviour; where a library (Prototype.js, MooTools) replaced the built-in with something else, our own definition is used. It mattered where the full script is injected into a loaded page with default options; the iOS and Android integrations were not affected.
+
+## 2026-12-28 — replay: comments and URL attributes (#941)
+
+An HTML comment is recorded with no text (the node stays: rrweb's `slimDOMOptions` comment exclusion loses elements inserted around a comment in one task, so it must not be turned on). Any attribute whose value is wholly a URL is scrubbed, except `name`, `slot` and the `value` of `<select>` / `<option>` (replay matches on them). Uncovered cases are listed in the header of `packages/replay/src/url-attributes.ts`.
+
+## 2026-12-28 — webview: no animation frame is left requested (#937)
+
+A child frame's 3 s bound on its first report is a timer only, and `secure-watch.ts` cancels its frame request when the fallback wins. A pending request kept off-screen frames rendering on iOS (regression of #926).
+
+## 2026-12-28 — webview: the sub-frame script takes no wrapper stack probes until somebody reads them (#922)
+
+The frame script never builds a crash, but took ten probes per frame. `deferSdkProbes()` (frame entry only) puts them by; another SDK copy in the frame takes them on first read. About 0.23 ms per frame less on desktop Chromium.
+
+## 2026-12-27 — replay: stylesheet rule events and `<style>` text are scrubbed (#929)
+
+`scrubEventUrls` also runs `scrubCss` over stylesheet rule events and `<style>` text, and `scrubCss` reads `@import "..."`. There only the token-based readings run: a text search for `url(` can replace everything after it (#918) and move later rule indexes. Limits: a `url(` split over two text nodes or events is redacted in the first piece only; a secret that no browser requests (in a comment or a string) stays; canvas `filter` / `font` are not read.
+
+## 2026-12-27 — replay: a quote before `data:` / `blob:` no longer keeps an over-long body (#869)
+
+`DATA_OR_BLOB` is only asked of bodies whose quote is already removed, so a quote that is left is part of the URL: an over-long `url('"data:…?key=S')` was kept whole.
+
 ## 2026-12-27 — webview: no empty first report from a child frame still being parsed (#926)
 
 A child frame holds its EMPTY first `secure` report until the first secure field, `DOMContentLoaded`, `load` or 3 s, so the parent's cover (#921) stays until the fields are parsed. 15-19% fewer `secure` messages per load with 5-20 cross-origin iframes, no measurable time gain, about +850 B raw / +140 B gzip in the frame script; the limits are listed in PR #934.
