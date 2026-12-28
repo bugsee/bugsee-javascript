@@ -3409,3 +3409,176 @@ describe('lists are read by index and platform length, not by their iterator', (
     }
   });
 });
+
+describe('the evicted books give up their oldest without a new iterator per eviction (#991)', () => {
+  /** Each node under its own parent, so each one pushed out of `evicted` leaves its own trace. */
+  const addEach = (nodes: Fake[], parents: Fake[] = nodes.map(() => div())) =>
+    latchSensitiveReplacements(nodes.map((node, i) => addition(parents[i], node)));
+
+  /**
+   * What went through the books, read off the Map calls. A node is set and deleted first in `adds`, then in `evicted`: its second
+   * set is its way into `evicted` and its second delete its way out.
+   */
+  const watch = () => {
+    const calls = { set: new Map<unknown, number>(), delete: new Map<unknown, number>() };
+    const entered: unknown[] = [];
+    const left: unknown[] = [];
+    const traced: unknown[] = [];
+    const set = Map.prototype.set;
+    const remove = Map.prototype.delete;
+    const second = (kind: 'set' | 'delete', key: unknown, into: unknown[]) => {
+      const seen = Reflect.apply(Map.prototype.get, calls[kind], [key]) ?? 0;
+      Reflect.apply(set, calls[kind], [key, seen + 1]);
+      if (seen === 1) into.push(key);
+    };
+    const spies = [
+      vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+        this: Map<unknown, unknown>,
+        k,
+        v,
+      ) {
+        if (this !== calls.set && this !== calls.delete) second('set', k, entered);
+        return Reflect.apply(set, this, [k, v]);
+      }),
+      vi.spyOn(Map.prototype, 'delete').mockImplementation(function (
+        this: Map<unknown, unknown>,
+        k,
+      ) {
+        const removed: boolean = Reflect.apply(remove, this, [k]);
+        if (removed) {
+          second('delete', k, left); // only what was there: the call also deletes a node it never evicted
+          traced.push(k);
+        }
+        return removed;
+      }),
+    ];
+    return {
+      entered,
+      left,
+      deleted: traced,
+      stop: () => {
+        for (const spy of spies) spy.mockRestore();
+      },
+    };
+  };
+
+  /** Fakes look alike, so an order is compared by identity: each key as its place in `of` (-1: not one of them). */
+  const places = (of: unknown[], keys: unknown[]) => keys.map((key) => of.indexOf(key));
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+  it('one batch takes a fixed few iterators, however many adds it evicts', () => {
+    const entries = vi.spyOn(Map.prototype, 'entries');
+    const keys = vi.spyOn(Map.prototype, 'keys');
+    try {
+      addEach(empties(3000)); // some 2900 leave `adds`, some 1900 leave `evicted`, some 900 leave the traces
+      expect(entries.mock.calls.length + keys.mock.calls.length).toBeLessThan(8);
+    } finally {
+      entries.mockRestore();
+      keys.mockRestore();
+    }
+    expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+  });
+
+  it('evicted adds and traces leave oldest first, within a batch and across batches', () => {
+    const nodes = empties(3000);
+    const parents = nodes.map(() => div());
+    const books = watch();
+    try {
+      addEach(nodes.slice(0, 1500), parents.slice(0, 1500));
+      addEach(nodes.slice(1500), parents.slice(1500));
+    } finally {
+      books.stop();
+    }
+    expect(places(nodes, books.left)).toEqual(upTo(3000 - 64 - 1024));
+    const traces = places(parents, books.deleted).filter((place) => place >= 0);
+    expect(traces).toEqual(upTo(3000 - 64 - 1024 - 1024));
+  });
+
+  it('a node added again while evicted gives up its place: the next oldest goes first', () => {
+    const nodes = empties(1088); // 64 stay in `adds`, 1024 fill `evicted`
+    addEach(nodes);
+    addEach([nodes[0] as Fake]); // back into `adds`; one other takes its room in `evicted`
+    const books = watch();
+    try {
+      addEach(empties(10));
+    } finally {
+      books.stop();
+    }
+    // the ten oldest of `adds` move into `evicted`, and `evicted` lets go of its ten oldest: 1 to 10, not 0
+    const gone = places(nodes, books.deleted).filter((place) => place >= 0 && place < 64);
+    expect(gone).toEqual(upTo(10).map((i) => i + 1));
+  });
+
+  it.each([
+    [
+      'expired and emptied',
+      () => {
+        advance(1001);
+        latchSensitiveReplacements([]);
+      },
+    ],
+    ['cleared by forgetting', () => forgetRecentReplacements()],
+  ])('books %s start again at their own oldest', (_name, empty) => {
+    addEach(empties(2500));
+    empty();
+    expect(rememberedReplacementCount()).toBe(0);
+    const nodes = empties(1100);
+    const parents = nodes.map(() => div());
+    const books = watch();
+    try {
+      addEach(nodes, parents);
+    } finally {
+      books.stop();
+    }
+    expect(places(nodes, books.left)).toEqual(upTo(1100 - 64 - 1024));
+    expect(rememberedReplacementCount()).toBe(64 + 1024 + 12);
+  });
+
+  it('a call made from inside an eviction (a page hook) leaves the order and the bounds as they were', () => {
+    const nodes = empties(2000);
+    const trigger = nodes[1500] as Fake; // asked once to be classified, again just before it is evicted
+    let asked = 0;
+    trigger.querySelector = () => {
+      asked += 1;
+      if (asked === 2) addEach(empties(30));
+      return null;
+    };
+    const books = watch();
+    try {
+      addEach(nodes);
+    } finally {
+      books.stop();
+    }
+    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(books.left.length).toBeGreaterThan(800);
+    const left = books.left.map((node) => books.entered.indexOf(node));
+    expect(left).toEqual(upTo(left.length));
+    expect(rememberedReplacementCount()).toBeLessThanOrEqual(64 + 1024 + 1024);
+  });
+
+  it('the next oldest added again from inside an eviction are passed over, and the order goes on after them', () => {
+    const nodes = empties(2000);
+    const trigger = nodes[1500] as Fake;
+    let asked = 0;
+    let head = 0;
+    const books = watch();
+    trigger.querySelector = () => {
+      asked += 1;
+      if (asked === 2) {
+        head = books.left.length; // the live iterator stands here: these ten are what it would give next
+        addEach(nodes.slice(head, head + 10));
+      }
+      return null;
+    };
+    try {
+      addEach(nodes);
+    } finally {
+      books.stop();
+    }
+    expect(head).toBeGreaterThan(100);
+    const left = places(nodes, books.left);
+    expect(left.length).toBeGreaterThan(head + 10);
+    expect(left).toEqual(upTo(left.length));
+    expect(rememberedReplacementCount()).toBeLessThanOrEqual(64 + 1024 + 1024);
+  });
+});
