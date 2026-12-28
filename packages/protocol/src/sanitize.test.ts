@@ -1263,7 +1263,9 @@ describe('sanitizeBody — unparseable JSON, very long keys', () => {
 
   it('leaves a key of 128 characters to the usual reading', () => {
     const key = `password${'x'.repeat(120)}`;
-    expect(sanitizeBody(`{"${key}":"p4ss",}`, 'application/json')).toBe(`{"${key}":"${REDACTED}",}`);
+    expect(sanitizeBody(`{"${key}":"p4ss",}`, 'application/json')).toBe(
+      `{"${key}":"${REDACTED}",}`,
+    );
   });
 
   it.each([

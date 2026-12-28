@@ -268,7 +268,7 @@ const FLAT_VALUE = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*/y
 const AFTER_VALUE =
   /$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:)/y;
 /** An escape, a quote with the colon behind it if there is one, or a run of key characters longer than {@link ANY_KEY} reads. */
-const LONG_KEY_PART = /\\[^]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
+const LONG_KEY_PART = /\\[\s\S]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
 
 /** Whether a key too long for {@link ANY_KEY} is a sensitive one: the text between two quotes of a kind, or one long bare word. */
 function holdsLongSensitiveKey(body: string): boolean {
