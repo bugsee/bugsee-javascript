@@ -13,6 +13,8 @@
 // what would have happened without it.
 import { describeThrown, isErrorLike, stackOf } from '@bugsee/core';
 
+import { ObjectHasOwn } from '@bugsee/util';
+
 /**
  * The process listeners Bugsee itself installed.
  *
@@ -35,6 +37,11 @@ export function markOwnHandler<T extends (...args: never[]) => unknown>(handler:
   return handler;
 }
 
+/** `node:domain` adds this one of its own whenever anyone listens for `uncaughtException` (so, for Bugsee's listener too). */
+function isRuntimes(listener: object): boolean {
+  return (listener as { name?: unknown }).name === 'domainUncaughtExceptionClear';
+}
+
 /**
  * How many listeners for `event` belong to the HOST rather than to Bugsee.
  *
@@ -49,7 +56,7 @@ export function foreignListenerCount(proc: ListenerSource, event: string): numbe
   }
   let foreign = 0;
   for (const listener of listeners.call(proc, event)) {
-    if (typeof listener === 'function' && !OWN_HANDLERS.has(listener)) {
+    if (typeof listener === 'function' && !OWN_HANDLERS.has(listener) && !isRuntimes(listener)) {
       foreign += 1;
     }
   }
@@ -339,22 +346,27 @@ export function rejectionIsStrict(source: RejectionRuntime): boolean {
   return rejectionFlag(source) === 'strict';
 }
 
-/** The HOST's listeners for `event`, as they would be called (a `once` wrapper removes itself). Empty when they cannot be read. */
-export function foreignListeners(proc: ListenerSource, event: string): Listener[] {
-  const source = proc as {
-    listeners?: (event: string) => unknown[];
-    rawListeners?: (event: string) => unknown[];
-  };
-  const read = source.rawListeners ?? source.listeners;
-  if (typeof read !== 'function') {
-    return [];
+/**
+ * `reason` as the runtime raises an unhandled rejection to `uncaughtException`: itself when it carries its own stack, else wrapped
+ * in an `ERR_UNHANDLED_REJECTION` error. Never throws.
+ */
+export function rejectionAsRaised(reason: unknown): unknown {
+  let shown: string;
+  try {
+    const isObject = typeof reason === 'object' && reason !== null;
+    if (isObject && ObjectHasOwn(reason, 'stack')) return reason;
+    shown = isObject ? '#<Object>' : String(reason);
+  } catch {
+    shown = '#<Object>';
   }
-  return read
-    .call(proc, event)
-    .filter(
-      (l): l is Listener =>
-        typeof l === 'function' && !OWN_HANDLERS.has((l as { listener?: object }).listener ?? l),
-    );
+  const error = new Error(
+    'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise ' +
+      `which was not handled with .catch(). The promise rejected with the reason "${shown}".`,
+  );
+  return Object.assign(error, {
+    name: 'UnhandledPromiseRejection',
+    code: 'ERR_UNHANDLED_REJECTION',
+  });
 }
 
 /**

@@ -1,5 +1,5 @@
-// The exit code a fatal event ends a real process with must be the same with the SDK installed as without it
-// (bugsee-javascript#1005): a supervisor reads it.
+// The exit code a fatal event ends a real process with, and what the host's own handler is given, must be the same with the SDK
+// installed as without it (bugsee-javascript#1005).
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,6 +41,16 @@ const CASES: ReadonlyArray<
   ['reject+rethrow', [flag('throw')]],
   ['reject+once', []],
   ['reject+once', [flag('strict')]],
+  ['reject+see', []],
+  ['reject+see+string', []],
+  ['reject+see', [flag('throw')]],
+  ['reject+see+string', [flag('throw')]],
+  ['reject+see+string', [flag('strict')]],
+  ['reject+reads+null', []],
+  ['reject+reads+null', [flag('throw')]],
+  ['reject+domain', []],
+  ['reject+domain+alive', []],
+  ['throw+domain', []],
   ['reject+exit0+alive', []],
   ['throw+exit0+alive', []],
   ['reject', ['--unhandled-rejections', 'warn']],
@@ -50,11 +60,12 @@ const CASES: ReadonlyArray<
   ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
 ];
 
-async function exitCode(
+/** The exit code, and what a `see` listener printed. */
+async function outcome(
   bin: string,
   args: readonly string[],
   env: Record<string, string> = {},
-): Promise<number> {
+): Promise<{ code: number; seen: string[] }> {
   const dataDir = await mkdtemp(join(tmpdir(), 'bugsee-exit-'));
   try {
     return await new Promise((resolve, reject) => {
@@ -65,7 +76,7 @@ async function exitCode(
         if (typeof code !== 'number' || !stdout.includes('armed')) {
           reject(new Error(`the scenario did not run: ${String(error)}\n${stderr}`));
         } else {
-          resolve(code);
+          resolve({ code, seen: stdout.split('\n').filter((line) => line.startsWith('seen ')) });
         }
       });
     });
@@ -80,9 +91,9 @@ for (const target of runtimeTargets()) {
       const name = [scenario, ...flags, ...(env === undefined ? [] : [JSON.stringify(env)])];
       it.concurrent(name.join(' '), { timeout: 60_000 }, async ({ expect }) => {
         const run = (sdk: string) =>
-          exitCode(target.bin as string, [...flags, entry, sdk, scenario], env);
+          outcome(target.bin as string, [...flags, entry, sdk, scenario], env);
         const without = await run('none');
-        expect(await run(target.name)).toBe(without);
+        expect(await run(target.name)).toEqual(without);
       });
     }
   });

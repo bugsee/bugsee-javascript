@@ -1,5 +1,7 @@
-// One process that ends through a fatal event, with or without the SDK: exit-parity.e2e.ts compares the two exit codes.
+// One process that ends through a fatal event, with or without the SDK: exit-parity.e2e.ts compares the two exit codes, and what
+// a `see` listener was given.
 // Arguments: `none` | `node` | `bun` (which SDK to launch), the scenario, and the data directory.
+import { createRequire } from 'node:module';
 import process from 'node:process';
 
 const [sdk, scenario, dataDir] = process.argv.slice(2) as [string, string, string];
@@ -36,10 +38,25 @@ async function main(): Promise<void> {
       throw new Error('the handler failed');
     });
   }
+  // A host that says what it was handed, and survives.
+  if (has('see')) {
+    process.on('uncaughtException', (error: unknown, origin) => {
+      const { name, code } = (error ?? {}) as { name?: string; code?: string };
+      process.stdout.write(`seen ${origin} ${String(name)} ${String(code)}\n`);
+      process.exitCode = 5;
+    });
+  }
+  // A listener that reads the error without looking: a reason handed over raw would make it throw.
+  if (has('reads')) {
+    process.on('uncaughtException', (error: Error) => (process.exitCode = error.message ? 5 : 6));
+  }
+  // Loads node:domain, which adds an `uncaughtException` listener of its own once there is any other.
+  if (has('domain')) createRequire(import.meta.url)('node:domain');
   if (has('once')) process.once('uncaughtException', () => (process.exitCode = 5));
   process.stdout.write('armed\n'); // the test requires it: a child that never got here compares nothing
   setTimeout(() => {
-    if (rejects) void Promise.reject(new Error('rejected'));
+    const reason = has('null') ? null : has('string') ? 'rejected' : new Error('rejected');
+    if (rejects) void Promise.reject(reason);
     else throw new Error('thrown');
   }, 30);
 }

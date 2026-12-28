@@ -2,13 +2,13 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
   foreignListenerCount,
-  foreignListeners,
   foreignListenersBeforeEmit,
   type ListenerSource,
   markOwnHandler,
   nodeTerminatesOnRejection,
   printFatal,
   recordForeignListeners,
+  rejectionAsRaised,
   rejectionRaisesUncaught,
   rejectionSetsExitCode,
   releaseSignalToDefault,
@@ -311,24 +311,48 @@ describe('rejectionRaisesUncaught', () => {
   });
 });
 
-describe('foreignListeners', () => {
-  it('lists the host listeners as they are to be called: a once handler removes itself, ours added with once stay out', () => {
-    const proc = new EventEmitter();
-    const host = vi.fn();
-    proc.once('boom', host);
-    proc.once(
-      'boom',
-      markOwnHandler(() => {}),
-    );
-    const listeners = foreignListeners(proc, 'boom');
-    expect(listeners).toHaveLength(1);
-    listeners[0]?.call(proc, 'reason');
-    expect(host).toHaveBeenCalledWith('reason');
-    expect(foreignListeners(proc, 'boom')).toEqual([]);
+describe('the listener node:domain adds itself', () => {
+  it('is not the host’s: it is there whenever anyone listens for uncaughtException', () => {
+    const domainUncaughtExceptionClear = () => {};
+    const host = () => {};
+    expect(
+      foreignListenerCount(
+        procWith({ uncaughtException: [domainUncaughtExceptionClear, host] }),
+        'uncaughtException',
+      ),
+    ).toBe(1);
+  });
+});
+
+describe('rejectionAsRaised', () => {
+  it('keeps a reason that carries its own stack, as the runtime does', () => {
+    for (const reason of [new Error('real'), { stack: 'its own' }]) {
+      expect(rejectionAsRaised(reason)).toBe(reason);
+    }
   });
 
-  it('is empty for a process that cannot list its listeners', () => {
-    expect(foreignListeners({}, 'boom')).toEqual([]);
+  it.each([
+    ['a string', 'boom', 'boom'],
+    ['null', null, 'null'],
+    ['undefined', undefined, 'undefined'],
+    ['a symbol', Symbol('q'), 'Symbol(q)'],
+    ['an object', { a: 1 }, '#<Object>'],
+    ['an object with an inherited stack only', Object.create({ stack: 's' }), '#<Object>'],
+  ])('wraps %s the way the runtime does', (_label, reason, shown) => {
+    const raised = rejectionAsRaised(reason) as Error & { code: string };
+    expect(raised).toBeInstanceOf(Error);
+    expect([raised.name, raised.code]).toEqual([
+      'UnhandledPromiseRejection',
+      'ERR_UNHANDLED_REJECTION',
+    ]);
+    expect(raised.message.endsWith(`The promise rejected with the reason "${shown}".`)).toBe(true);
+    expect(raised.message.startsWith('This error originated either by')).toBe(true);
+  });
+
+  it('never throws on a reason that refuses to be looked at', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(rejectionAsRaised(proxy)).toBeInstanceOf(Error);
   });
 });
 

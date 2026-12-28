@@ -117,6 +117,9 @@ function fakeProcess(onExit?: (code?: number) => void) {
     exit,
     kill,
     pid: process.pid,
+    emit: (event: string, ...args: unknown[]) => {
+      for (const l of [...(listeners.get(event) ?? [])]) l(...args);
+    },
     nextTick: (callback: () => void) => deferred.push(callback),
   } as unknown as NodeRuntime;
   return {
@@ -1352,20 +1355,37 @@ describe('launch', () => {
         fp.proc.on('uncaughtException', listener);
       };
 
-      it('is thrown again for the runtime to hand over, and the process is not ended', async () => {
+      it('is handed to it as the runtime would, and the process is not ended', async () => {
         const fp = fakeProcess();
-        const host = vi.fn();
+        const seen: unknown[][] = [];
         start(fp);
-        hostListens(fp, host);
+        hostListens(fp, (...args) => seen.push(['listener', ...args]));
+        fp.proc.on('uncaughtExceptionMonitor', (...args) => seen.push(['monitor', ...args]));
         const reason = new Error('rejected');
         fp.fire('unhandledRejection', reason);
         await settle();
+        expect(seen).toEqual([]); // not from inside the rejection listener: the report is filed first
         expect(fp.deferred).toHaveLength(1);
-        expect(() => fp.deferred[0]?.()).toThrow(reason);
-        expect(host).not.toHaveBeenCalled(); // the runtime calls it, with its own `once` and throwing semantics
+        fp.deferred[0]?.();
+        expect(seen).toEqual([
+          ['monitor', reason, 'unhandledRejection'],
+          ['listener', reason, 'unhandledRejection'],
+        ]);
         expect(exitCodeOf(fp)).toBeUndefined();
         expect(fp.exit).not.toHaveBeenCalled();
         expect(fp.stderr.join('')).toBe('');
+      });
+
+      it('ends with code 7, as the runtime does, when the listener throws', async () => {
+        const fp = fakeProcess();
+        start(fp);
+        hostListens(fp, () => {
+          throw new Error('the handler failed');
+        });
+        fp.fire('unhandledRejection', new Error('rejected'));
+        fp.deferred[0]?.();
+        expect(fp.exit.mock.calls).toEqual([[7]]);
+        expect(fp.stderr.join('')).toContain('the handler failed');
       });
 
       it.each([
@@ -1375,15 +1395,17 @@ describe('launch', () => {
         const fp = fakeProcess();
         const transport = uploadTransport();
         const client = start(fp, { transport });
-        hostListens(fp, () => {});
+        let raised: unknown;
+        hostListens(fp, (error) => {
+          raised = error;
+        });
         fp.fire('unhandledRejection', reason);
-        expect(() => fp.deferred[0]?.()).toThrow(); // thrown again…
-        fp.fire('uncaughtException', reason, 'uncaughtException'); // …and raised by the runtime
+        fp.deferred[0]?.();
         await client.flush();
         expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
-        // Only that one delivery is passed over: a value the application throws afterwards is an exception of its own. (An Error
+        // Only that one delivery is passed over: what the application throws afterwards is an exception of its own. (An Error
         // object already reported is not reported again, whatever this policy does.)
-        fp.fire('uncaughtException', reason, 'uncaughtException');
+        fp.fire('uncaughtException', raised, 'uncaughtException');
         await client.flush();
         expect(issueTypes(transport)).toEqual(
           typeof reason === 'string'
@@ -1395,23 +1417,29 @@ describe('launch', () => {
       it('does not pass over another exception when the thrown rejection never came back (a capture callback took it)', async () => {
         const fp = fakeProcess();
         const transport = uploadTransport();
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
         const client = start(fp, { transport });
-        hostListens(fp, () => {});
-        fp.fire('unhandledRejection', new Error('taken by the callback'));
-        expect(() => fp.deferred[0]?.()).toThrow();
+        const listener = vi.fn();
+        hostListens(fp, listener);
+        fp.fire('unhandledRejection', 'taken by the callback');
+        // thrown, wrapped, for the runtime to give to the callback: the listeners are not called while there is one
+        expect(() => fp.deferred[0]?.()).toThrow('the reason "taken by the callback"');
+        expect(listener).not.toHaveBeenCalled();
         fp.fire('uncaughtException', new Error('unrelated'), 'uncaughtException');
         await client.flush();
         expect(issueTypes(transport)).toEqual(['error/unhandledrejection', 'error/uncaught']);
       });
 
-      it('is thrown from the listener itself on Bun, which runs nothing scheduled after its loop has drained', async () => {
+      it('is handed over from the listener itself on Bun, which runs nothing scheduled after its loop has drained', async () => {
         const fp = fakeProcess();
+        const host = vi.fn();
         Object.assign(fp.proc, { versions: { bun: '1.5.0' } });
         argv(fp, 'throw');
         start(fp);
-        hostListens(fp, () => {});
+        hostListens(fp, host);
         const reason = new Error('rejected');
-        expect(() => fp.fire('unhandledRejection', reason)).toThrow(reason);
+        fp.fire('unhandledRejection', reason);
+        expect(host.mock.calls).toEqual([[reason, 'unhandledRejection']]);
         expect(fp.deferred).toHaveLength(0);
       });
 

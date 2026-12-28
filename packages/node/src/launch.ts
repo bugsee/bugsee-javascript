@@ -156,13 +156,14 @@ import {
   ProfilingOption,
 } from './options';
 import {
-  foreignListeners,
+  foreignListenerCount,
   foreignListenersBeforeEmit,
   markOwnHandler,
   nodeTerminatesOnRejection,
   printFatal,
   type RejectionRuntime,
   recordForeignListeners,
+  rejectionAsRaised,
   rejectionIsStrict,
   rejectionRaisesUncaught,
   rejectionSetsExitCode,
@@ -240,6 +241,7 @@ export interface NodeRuntime extends ProcessEvents {
   exitCode?: number | string | null | undefined;
   prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
   nextTick?(callback: () => void): void;
+  emit?(event: string, ...args: unknown[]): unknown;
 }
 
 export interface BugseeLaunchOptions {
@@ -1387,15 +1389,17 @@ function buildLaunch(
       return true;
     };
     /** Without the SDK the runtime would have handed a rejection to the host's `uncaughtException` handling. */
+    const hasCaptureCallback = (): boolean =>
+      (
+        proc as { hasUncaughtExceptionCaptureCallback?: () => boolean }
+      ).hasUncaughtExceptionCaptureCallback?.() === true;
     const hostCatchesRejection = (): boolean =>
       rejectionRaisesUncaught(proc as RejectionRuntime) &&
       // Under `strict` the runtime has raised it already, so a `once` listener is gone by now: count what was there before.
       ((rejectionIsStrict(proc as RejectionRuntime)
         ? foreignListenersBeforeEmit(proc, 'uncaughtException')
-        : foreignListeners(proc, 'uncaughtException').length) > 0 ||
-        (
-          proc as { hasUncaughtExceptionCaptureCallback?: () => boolean }
-        ).hasUncaughtExceptionCaptureCallback?.() === true);
+        : foreignListenerCount(proc, 'uncaughtException')) > 0 ||
+        hasCaptureCallback());
     const exitsOnRejection = (): boolean =>
       rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
@@ -1672,16 +1676,24 @@ function buildLaunch(
       if (rejectionMode === 'preserve' && hostCatchesRejection()) {
         // Our listener stopped the runtime from handing it over, so hand it over. Under `strict` the runtime already has.
         if (!rejectionIsStrict(proc as RejectionRuntime)) {
-          // Thrown again, so the runtime itself delivers it: to the capture callback or the listeners, with their `once` and their
-          // fatal throw.
-          const again = (): never => {
-            handedOver = { reason };
-            throw reason;
+          // Handed over as the runtime would: the wrapped reason, the origin, the monitor first. A capture callback cannot be
+          // called from here, so that one is thrown for the runtime to give it.
+          const deliver = (): void => {
+            const raised = rejectionAsRaised(reason);
+            handedOver = { reason: raised };
+            if (hasCaptureCallback()) throw raised;
+            try {
+              proc.emit?.('uncaughtExceptionMonitor', raised, 'unhandledRejection');
+              proc.emit?.('uncaughtException', raised, 'unhandledRejection');
+            } catch (error) {
+              // A handler that throws is fatal to the runtime, with exit code 7.
+              printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
+              proc.exit(7);
+            }
           };
-          if ((proc as RejectionRuntime).versions?.bun !== undefined) {
-            again(); // Bun runs nothing scheduled here once its loop has drained: thrown from this very listener
-          }
-          (proc.nextTick?.bind(proc) ?? queueMicrotask)(again);
+          // Bun runs nothing scheduled here once its loop has drained. Node: on the next tick, after the report is filed.
+          if ((proc as RejectionRuntime).versions?.bun !== undefined) deliver();
+          else (proc.nextTick?.bind(proc) ?? queueMicrotask)(deliver);
         }
         return;
       }
