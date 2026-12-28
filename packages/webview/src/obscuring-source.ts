@@ -1,10 +1,12 @@
 import {
+  coverSensitiveLatch,
   isInsideLatchedSensitiveInput,
   latchSensitiveInput,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
   listLength,
   SENSITIVE_INPUT_MATCHERS,
+  type SensitiveLatchCover,
 } from '@bugsee/core';
 import { JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import {
@@ -499,6 +501,15 @@ export function createObscuringSource(opts: {
     }
   };
 
+  // While this source observes and latches every change of the document, the browser's latch watch leaves the
+  // replacement latch to it (#909).
+  let cover: SensitiveLatchCover | undefined;
+  const uncover = (): void => {
+    const held = cover;
+    cover = undefined;
+    held?.release();
+  };
+
   return {
     snapshot(): SecureArea[] {
       const now = areas();
@@ -531,6 +542,7 @@ export function createObscuringSource(opts: {
     },
     stop(): void {
       started = false;
+      uncover(); // first: what the watch kept is latched while this observer still stands
       try {
         clearTimeout(timer as number);
       } catch (error) {
@@ -652,7 +664,6 @@ export function createObscuringSource(opts: {
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         try {
-          opts.onDomChange?.(records);
           // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
           // knows it was secret. The replacement match below needs it latched to see the swap (#773).
           // By index, here and below: a page may replace how a list iterates (#907).
@@ -663,6 +674,8 @@ export function createObscuringSource(opts: {
           // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
           // (an observer hands a real array; the type here is looser only for stand-ins)
           latchSensitiveReplacements(batch as Parameters<typeof latchSensitiveReplacements>[0]);
+          cover?.latched();
+          opts.onDomChange?.(records); // after the latches: a throw in it must not cost one
           // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
           const before = found;
@@ -685,6 +698,7 @@ export function createObscuringSource(opts: {
           followRoots();
           refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
         } catch (error) {
+          uncover(); // the watch latches for itself again, what it kept included
           fail(error);
         }
       });
@@ -812,5 +826,7 @@ export function createObscuringSource(opts: {
     );
     fonts?.addEventListener?.('loadingdone', onFonts);
     detach.push(() => fonts?.removeEventListener?.('loadingdone', onFonts));
+    // Last, so that a start that failed part way covers nothing.
+    if (observer !== undefined) cover = coverSensitiveLatch(document);
   }
 }

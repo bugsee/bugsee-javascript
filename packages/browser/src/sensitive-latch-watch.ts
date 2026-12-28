@@ -1,9 +1,11 @@
 import {
+  isSensitiveLatchCovered,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
   listLength,
   openShadowRootsIn,
   type ReplacementRecord,
+  setSensitiveLatchWatcher,
   type TypeFlipRecord,
 } from '@bugsee/core';
 import { hostGlobal, hostRead } from './host-global';
@@ -39,6 +41,8 @@ interface Watch {
   /** The shadow roots already under this observer (a root is observed once). */
   readonly roots: WeakSet<object>;
   count: number;
+  /** Deliveries kept while the watch is covered, oldest first. */
+  kept: Array<readonly WatchRecord[]>;
 }
 
 const watches = new Map<object, Watch>();
@@ -100,6 +104,24 @@ const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
   }
 };
 
+/** Latch what was kept while covered, then `records`. */
+const latchNow = (watch: Watch, records: readonly WatchRecord[]): void => {
+  const { kept } = watch;
+  watch.kept = [];
+  for (let i = 0; i < kept.length; i += 1) latchAll(kept[i] as readonly WatchRecord[], watch);
+  latchAll(records, watch);
+};
+
+/** A delivery. While covered only the type flips are read (cheap, and never the coverer's alone); the rest is kept. */
+const deliver = (target: object, watch: Watch, records: readonly WatchRecord[]): void => {
+  if (!isSensitiveLatchCovered(target)) {
+    latchAll(records, watch);
+    return;
+  }
+  for (let r = 0; r < records.length; r += 1) latchSensitiveTypeFlip(records[r] as WatchRecord);
+  watch.kept.push(records);
+};
+
 /**
  * Start (or join) the watch; the returned function releases this caller's share (idempotent). Never throws: a
  * host without a `MutationObserver` or `document` just gets the read-time latch, which needs neither.
@@ -115,11 +137,28 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
     try {
       // A host without `MutationObserver` makes `Ctor` undefined: the `new` throws and lands in the catch below.
       let current = undefined as unknown as Watch; // set below, before the observer can deliver
-      const observer = new (Ctor as FlipObserverCtor)((records) => latchAll(records, current));
+      const observer = new (Ctor as FlipObserverCtor)((records) =>
+        deliver(target, current, records),
+      );
       observer.observe(target, OPTIONS);
-      watch = { observer, roots: new WeakSet(), count: 0 };
+      watch = { observer, roots: new WeakSet(), count: 0, kept: [] };
       current = watch;
       watches.set(target, watch);
+      const kept = watch;
+      setSensitiveLatchWatcher(target, {
+        latched: () => {
+          kept.kept = [];
+        },
+        // the last cover ended: latch what was kept, and look for the shadow roots that arrived meanwhile
+        uncovered: () => {
+          try {
+            latchNow(kept, []);
+            observeShadowRoots(kept, target);
+          } catch {
+            /* observe-only: the read-time latch is left */
+          }
+        },
+      });
       observeShadowRoots(watch, target); // the roots already there
     } catch {
       return () => undefined;
@@ -134,9 +173,10 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
     joined.count -= 1;
     if (joined.count === 0) {
       watches.delete(target);
+      setSensitiveLatchWatcher(target, undefined);
       // `disconnect()` discards queued records: latch the ones still pending first (a flip in the stop's own task).
       try {
-        latchAll(joined.observer.takeRecords(), joined);
+        latchNow(joined, joined.observer.takeRecords());
       } catch {
         /* a host observer that cannot be drained still gets disconnected */
       }
@@ -149,7 +189,7 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
 export function drainSensitiveTypeFlips(): void {
   for (const watch of watches.values()) {
     try {
-      latchAll(watch.observer.takeRecords(), watch);
+      latchNow(watch, watch.observer.takeRecords());
     } catch {
       /* a host observer that cannot be drained: the delivered records still latch */
     }

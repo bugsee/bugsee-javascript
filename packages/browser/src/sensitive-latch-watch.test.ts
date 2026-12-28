@@ -1,4 +1,4 @@
-import { isSensitiveInput } from '@bugsee/core';
+import { coverSensitiveLatch, forgetRecentReplacements, isSensitiveInput } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { drainSensitiveTypeFlips, watchSensitiveTypeFlips } from './sensitive-latch-watch';
 
@@ -379,5 +379,148 @@ describe('watchSensitiveTypeFlips reads lists by index', () => {
     ] as unknown as Rec[]);
     expect(instances[0]?.observe).toHaveBeenCalledWith(root, expect.anything());
     release();
+  });
+});
+
+// Another observer that sees the same document and latches it (the WebView's obscuring source) covers the watch: the
+// watch then keeps what it is given and latches it only if nobody else did.
+describe('coverSensitiveLatch (#909)', () => {
+  const el = (localName: string, type = '') => ({
+    nodeType: 1,
+    localName,
+    type,
+    querySelectorAll: () => [],
+    getAttribute: () => null,
+    matches: (selector: string) => selector.split(',').includes(`[type="${type}" i]`),
+  });
+  /** A secret field replaced by a text one: what the replacement latch hands on. */
+  const swap = () => {
+    const next = el('input', 'text');
+    const records = [
+      {
+        type: 'childList',
+        target: {},
+        addedNodes: [next],
+        removedNodes: [el('input', 'password')],
+      },
+    ] as unknown as Rec[];
+    return { next, records };
+  };
+  const watched = (target: object = {}) => {
+    forgetRecentReplacements();
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target, observer: Observer as never });
+    return { target, release, observer: instances[0] as NonNullable<(typeof instances)[0]> };
+  };
+
+  it('keeps a delivery while covered and latches it when it is drained', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const first = swap();
+    const second = swap();
+    w.observer.deliver(first.records);
+    w.observer.deliver(second.records);
+    expect([isSensitiveInput(first.next), isSensitiveInput(second.next)]).toEqual([false, false]);
+    drainSensitiveTypeFlips();
+    expect([isSensitiveInput(first.next), isSensitiveInput(second.next)]).toEqual([true, true]);
+    const late = swap();
+    (first.records as unknown[]).push(...late.records);
+    drainSensitiveTypeFlips(); // what was latched is let go: it is not read again
+    expect(isSensitiveInput(late.next)).toBe(false);
+    cover.release();
+    w.release();
+  });
+
+  it('latches a type flip at once, covered or not', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const input = field('text');
+    w.observer.deliver([{ attributeName: 'type', oldValue: 'password', target: input }]);
+    expect(isSensitiveInput(input)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it('forgets what it kept once the coverer says it has latched', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    w.observer.deliver(records);
+    cover.latched();
+    drainSensitiveTypeFlips();
+    cover.release();
+    expect(isSensitiveInput(next)).toBe(false); // the coverer latched it (here: nobody, so that it shows)
+    w.release();
+  });
+
+  it('still drains what was not delivered yet while covered', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    w.observer.pending = records;
+    drainSensitiveTypeFlips();
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it('latches what it kept when the last cover ends, looks for the shadow roots it skipped, and is itself again', () => {
+    const root = { querySelectorAll: () => [] };
+    const target = { nodeType: 1, shadowRoot: null as unknown, querySelectorAll: () => [] };
+    const w = watched(target);
+    const one = coverSensitiveLatch(target);
+    const two = coverSensitiveLatch(target);
+    const kept = swap();
+    w.observer.deliver(kept.records);
+    target.shadowRoot = root; // it arrived while covered
+    one.release();
+    one.release(); // idempotent: the other cover still stands
+    expect(isSensitiveInput(kept.next)).toBe(false);
+    expect(w.observer.observe).not.toHaveBeenCalledWith(root, expect.anything());
+    two.release();
+    expect(isSensitiveInput(kept.next)).toBe(true);
+    expect(w.observer.observe).toHaveBeenCalledWith(root, expect.anything());
+    const after = swap();
+    w.observer.deliver(after.records);
+    expect(isSensitiveInput(after.next)).toBe(true);
+    w.release();
+  });
+
+  it('covers a watch started later, and no other target', () => {
+    const target = {};
+    const cover = coverSensitiveLatch(target);
+    const w = watched(target);
+    const covered = swap();
+    w.observer.deliver(covered.records);
+    expect(isSensitiveInput(covered.next)).toBe(false);
+    const other = watched();
+    const free = swap();
+    other.observer.deliver(free.records);
+    expect(isSensitiveInput(free.next)).toBe(true);
+    cover.release();
+    w.release();
+    other.release();
+  });
+
+  it('latches what it kept when the watch itself is released', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    w.observer.deliver(records);
+    w.release();
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.latched(); // no watch: nothing to do
+    cover.release();
+  });
+
+  it('is not revived by a cover that ends after the watch was released', () => {
+    const root = { querySelectorAll: () => [] };
+    const target = { nodeType: 1, shadowRoot: null as unknown, querySelectorAll: () => [] };
+    const w = watched(target);
+    const cover = coverSensitiveLatch(target);
+    w.release();
+    target.shadowRoot = root;
+    cover.release();
+    expect(w.observer.observe).not.toHaveBeenCalledWith(root, expect.anything());
   });
 });
