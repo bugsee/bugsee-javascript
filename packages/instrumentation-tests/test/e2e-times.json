@@ -126,5 +126,6 @@
   "test/webview-subframe-resources.browser.e2e.ts": 24.1,
   "test/webview-subframe.browser.e2e.ts": 21.1,
   "test/webview-unheard-top.browser.e2e.ts": 73.3,
+  "test/webview-unpainted-navigation.browser.e2e.ts": 162.0,
   "test/zone-rejection.browser.e2e.ts": 33.5
 }

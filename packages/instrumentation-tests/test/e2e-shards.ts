@@ -35,6 +35,8 @@ export const SERIAL: Readonly<Record<string, string>> = {
   'test/webview-repeated-secure.browser.e2e.ts': 'counts reports within a window',
   ...engines('webview-page-tampering', 'counts reports within 100 to 400 ms'),
   'test/webview-late-port.browser.e2e.ts': 'what has arrived 150 ms after a change',
+  'test/webview-unpainted-navigation.browser.e2e.ts':
+    'bounds how long a frame stays masked, and waits a fixed time before expecting the mask',
   'test/webview-unheard-top.browser.e2e.ts': 'has to hit a race built from delays of 25 and 60 ms',
   'test/webview-departed-frames.browser.e2e.ts':
     'a navigation has to commit while the old frame is busy, or the race is never tested',
