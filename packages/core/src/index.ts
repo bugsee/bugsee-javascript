@@ -459,6 +459,13 @@ export {
   wasLatchedSensitiveInput,
 } from './sensitive-input';
 export {
+  coverSensitiveLatch,
+  isSensitiveLatchCovered,
+  type LatchCoverWatcher,
+  type SensitiveLatchCover,
+  setSensitiveLatchWatcher,
+} from './sensitive-latch-cover';
+export {
   forgetRecentReplacements,
   latchSensitiveReplacements,
   listLength,
