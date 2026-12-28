@@ -81,7 +81,7 @@ function scriptSteps(script: string): Command[] {
 }
 
 /** The jobs of the `check` gate, in the workflow's order (the aggregator `check` needs exactly these). */
-const CHECK_JOBS = ['lint', 'typecheck', 'coverage', 'harness-unit'] as const;
+const CHECK_JOBS = ['lint', 'typecheck', 'tsc', 'coverage', 'harness-unit'] as const;
 
 /**
  * Jobs of the `check` aggregator that `scripts/ci-local.sh` deliberately does NOT run: a lane on ANOTHER Node major than the runner's 22
@@ -89,6 +89,9 @@ const CHECK_JOBS = ['lint', 'typecheck', 'coverage', 'harness-unit'] as const;
  * differing major instead, and a developer reproduces the lane by running `pnpm exec turbo run test` under Node 24.
  */
 const OTHER_NODE_LANES = ['unit-node24'] as const;
+
+/** `build` only fills the cache the other jobs restore: its one command is the build step of `typecheck`, compared there. */
+const PRIMING_JOBS = ['build'] as const;
 
 /** A coverage shard's command, unsharded: the matrix's package filter dropped (the script runs every package). */
 const unsharded = (command: Command): Command => ({
@@ -153,8 +156,10 @@ describe('scripts/ci-local.sh runs what the CI `check` and `e2e` gates run', () 
 
   it('the aggregator `check` needs exactly the jobs compared here, in that order', () => {
     expect(/^ {2}check:\n(?: {4}.*\n)*? {4}needs: \[([^\]]*)\]/m.exec(yaml)?.[1]).toBe(
-      [...CHECK_JOBS, ...OTHER_NODE_LANES].join(', '),
+      [...PRIMING_JOBS, ...CHECK_JOBS, ...OTHER_NODE_LANES].join(', '),
     );
+    const builds = workflowRuns(yaml, 'typecheck')[0];
+    expect(PRIMING_JOBS.flatMap((job) => workflowRuns(yaml, job))).toEqual([builds]);
   });
 
   it('the same commands, in the same order, with the same environment (the install first)', () => {
@@ -185,6 +190,11 @@ describe('scripts/ci-local.sh runs what the CI `check` and `e2e` gates run', () 
         '',
       ),
     );
+  });
+
+  it('drops an inherited `E2E_SHARD`, which would narrow its e2e run to one shard and still pass', () => {
+    const run = script.indexOf('pnpm exec turbo run test:e2e');
+    expect(script.slice(0, run)).toMatch(/^unset E2E_SHARD$/m);
   });
 
   it('its e2e part installs the browsers CI installs: the union of the shards, which is also the installer default', () => {

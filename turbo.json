@@ -1,6 +1,12 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "globalDependencies": ["tsconfig.base.json", "tsup.config.base.ts", "vendor/rrweb-record/**"],
+  "globalDependencies": [
+    "tsconfig.base.json",
+    "tsup.config.base.ts",
+    "vendor/rrweb-record/record.js",
+    "vendor/rrweb-record/index.d.ts",
+    "vendor/rrweb-record/package.json"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -24,6 +30,7 @@
     },
     "test:e2e": {
       "dependsOn": ["^build"],
+      "passThroughEnv": ["E2E_SHARD"],
       "cache": false
     },
     "lint": {},

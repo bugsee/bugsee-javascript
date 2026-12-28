@@ -23,8 +23,10 @@ name: CI
 # parallel on their own runners (split by the per-step / per-suite durations of the last 10 green runs, 2026-12-06), and two AGGREGATOR jobs keep the exact
 # names branch protection requires:
 #
-#   "Lint · Typecheck · Cycles · Coverage"  ← lint, typecheck, coverage (matrix), harness-unit, unit-node24
-#   "E2E (node · bun · real frameworks)"    ← e2e (matrix)
+#   "Lint · Typecheck · Cycles · Coverage"  ← build, lint, typecheck, tsc (matrix), coverage (matrix), harness-unit, unit-node24
+#   "E2E (node · bun · real frameworks)"    ← build, e2e (matrix)
+#
+# `build` runs first and saves the dists; every job that runs turbo waits for it.
 #
 # An aggregator runs `if: always()` and fails unless EVERY job it needs succeeded — a failed, cancelled or
 # skipped job fails it, so a required check can never go green on a job that did not run.
@@ -79,8 +81,27 @@ jobs:
       - name: Runtime @bugsee imports are declared dependencies
         run: pnpm check:runtime-deps
 
+  # Every package's dist, built once and saved for every job below that runs turbo (`needs: [build]`): with nothing in the cache
+  # each of them built the dists itself, about 40 to 100 s apiece. Both aggregators need this job too, so a build that fails
+  # or is cancelled, which SKIPS all of them, fails both required checks.
+  build:
+    name: Build dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
+      # Built here and saved with build outputs ONLY, before any check runs (.github/actions/save-turbo-build-cache).
+      - name: Build (turbo)
+        run: pnpm exec turbo run build
+
+      - uses: ./.github/actions/save-turbo-build-cache
+
   typecheck:
-    name: Build · Typecheck · Consumer types · Dist
+    needs: [build]
+    name: Build · Consumer types · Dist
     runs-on: ubuntu-latest
     # The runner is shared. Without a bound, a hung worker holds it against
     # every other repo's queue until someone notices by hand.
@@ -90,18 +111,12 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      # Every package's dist, as `turbo run typecheck` (dependsOn ^build) used to produce them as a side effect. Built explicitly
-      # so the cache can be saved with build outputs ONLY, before any check runs (.github/actions/save-turbo-build-cache).
+      # Every package's dist, for the checks below: restored from the `build` job's cache.
       - name: Build (turbo)
         run: pnpm exec turbo run build
 
-      - uses: ./.github/actions/save-turbo-build-cache
-
-      - name: Typecheck (tsc)
-        run: pnpm typecheck
-
       # The structural framework types (hapi/elysia/sveltekit/cloudflare under strict tsc via the package
-      # typecheck above; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
+      # typecheck of the `tsc` job; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
       - name: Strict consumer types
         run: pnpm check:consumer-types
 
@@ -134,6 +149,47 @@ jobs:
           overwrite: true
           retention-days: 90
 
+  # tsc has a job of its own: with the build and the checks of the dists it ran past 5 minutes.
+  # In two halves (one job ran past 5 minutes): `rest` excludes exactly what `a` takes, so a new package lands there
+  # (ci-shards.test.ts holds that the two select every package once).
+  tsc:
+    needs: [build]
+    name: Typecheck (tsc · ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: a
+            filter: >-
+              --filter=@bugsee/adapter-kit --filter=@bugsee/angular --filter=@bugsee/astro
+              --filter=@bugsee/astro-e2e --filter=@bugsee/browser --filter=@bugsee/browser-utils
+              --filter=@bugsee/bugsee --filter=@bugsee/bun --filter=@bugsee/bundler-plugin-core
+              --filter=@bugsee/capture --filter=@bugsee/cloudflare --filter=@bugsee/core --filter=@bugsee/e2e-kit
+              --filter=@bugsee/electron --filter=@bugsee/elysia --filter=@bugsee/express --filter=@bugsee/fastify
+              --filter=@bugsee/hapi --filter=@bugsee/hono --filter=@bugsee/instrumentation-tests
+              --filter=@bugsee/integration-shims --filter=@bugsee/koa --filter=@bugsee/logger
+              --filter=@bugsee/nestjs --filter=@bugsee/nextjs --filter=@bugsee/nextjs-e2e --filter=@bugsee/node
+          - shard: rest
+            filter: >-
+              --filter=!@bugsee/adapter-kit --filter=!@bugsee/angular --filter=!@bugsee/astro
+              --filter=!@bugsee/astro-e2e --filter=!@bugsee/browser --filter=!@bugsee/browser-utils
+              --filter=!@bugsee/bugsee --filter=!@bugsee/bun --filter=!@bugsee/bundler-plugin-core
+              --filter=!@bugsee/capture --filter=!@bugsee/cloudflare --filter=!@bugsee/core
+              --filter=!@bugsee/e2e-kit --filter=!@bugsee/electron --filter=!@bugsee/elysia
+              --filter=!@bugsee/express --filter=!@bugsee/fastify --filter=!@bugsee/hapi --filter=!@bugsee/hono
+              --filter=!@bugsee/instrumentation-tests --filter=!@bugsee/integration-shims --filter=!@bugsee/koa
+              --filter=!@bugsee/logger --filter=!@bugsee/nestjs --filter=!@bugsee/nextjs
+              --filter=!@bugsee/nextjs-e2e --filter=!@bugsee/node
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
+      - name: Typecheck (tsc)
+        run: pnpm typecheck ${{ matrix.filter }}
+
   # Per-package coverage gate (turbo runs each package's own test:coverage,
   # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged
   # `pnpm test:coverage`, whose single aggregate threshold the scaffold-only
@@ -144,6 +200,7 @@ jobs:
   # named shards. Each package still runs whole, with its own thresholds.
 
   coverage:
+    needs: [build]
     name: Coverage · ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -195,6 +252,7 @@ jobs:
   # package with no test:coverage script, so `turbo run test:coverage` skipped them silently — the same
   # <NONEXISTENT> hole the e2e job exists to close.
   harness-unit:
+    needs: [build]
     name: Harness unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -228,10 +286,27 @@ jobs:
   # which hashed 4 + 64 MiB, and other heavy tests taking 30-88 s). #806 signs an over-limit report attachment by its length (no byte walk) and
   # gives core, capture, protocol, node, browser-utils and bundler-plugin-core a 120 s hang-guard `testTimeout`. Wall-clock checks that remain are load-tolerant by design (same-run baselines, fastest-of-N): core's stack.test.ts, bundler-plugin-core's
   # doctor.hardening and its nested-build test in plugin.real-build.test.ts (fastest of three against a baseline, plus an absolute 10 s bound).
+  #
+  # Three jobs, split by package like `coverage` (one ran 7 to 8 minutes): `rest` excludes what `a` and `b` take, so a new package
+  # lands there.
   unit-node24:
-    name: Unit tests · Node 24
+    needs: [build]
+    name: Unit tests · Node 24 (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: a
+            filter: --filter=@bugsee/bundler-plugin-core --filter=@bugsee/webview
+          - shard: b
+            filter: >-
+              --filter=@bugsee/protocol --filter=@bugsee/capture --filter=@bugsee/core --filter=@bugsee/browser
+          - shard: rest
+            filter: >-
+              --filter=!@bugsee/bundler-plugin-core --filter=!@bugsee/webview --filter=!@bugsee/protocol
+              --filter=!@bugsee/capture --filter=!@bugsee/core --filter=!@bugsee/browser
     steps:
       - uses: actions/checkout@v7
 
@@ -240,14 +315,14 @@ jobs:
           node-version: '24'
 
       - name: Unit tests on Node 24 (vitest)
-        run: pnpm exec turbo run test --concurrency=2
+        run: pnpm exec turbo run test --concurrency=2 ${{ matrix.filter }}
 
   # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
   # listing every job above — ci-shards.test.ts fails when one is missing.
   check:
     name: Lint · Typecheck · Cycles · Coverage
     if: always()
-    needs: [lint, typecheck, coverage, harness-unit, unit-node24]
+    needs: [build, lint, typecheck, tsc, coverage, harness-unit, unit-node24]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -277,6 +352,7 @@ jobs:
   # less. `browsers` is what that shard's files launch (empty: none) — scripts/ci-install-playwright.sh installs
   # exactly those. A package's `rest` installs every engine its package uses, because a new file lands there.
   e2e-suite:
+    needs: [build]
     name: E2E · ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -284,65 +360,133 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # packages/instrumentation-tests, split by MEASURED time (medians of 3 green runs, 2026-12-28: ~57 min of files), so that no
-          # E2E job runs much over 15 min. Three named lists of the long files and `rest`, which takes every other file, a NEW one
-          # included (ci-shards.test.ts holds the rest's exclusions equal to the lists). The files of one job run one after another
-          # (vitest.config.ts `fileParallelism: false`). Re-balance from the job logs' per-file times when a shard passes ~18 min.
-          # Every shard installs all three engines, so moving a file between lists needs no other change.
-          - shard: instrumentation-a
+          # packages/instrumentation-tests: one job per shard of the plan in its test/e2e-shards.ts, which reads the job's name from
+          # E2E_SHARD and picks the files (a new file is picked up without a change here; ci-shards.test.ts holds this list equal to
+          # the plan's). `serial` shards hold the files that measure time and run one file at a time; `parallel` ones run several.
+          # Every shard installs all three engines, since the plan may move any file.
+          - shard: instrumentation-serial-1
             package: '@bugsee/instrumentation-tests'
-            args: >-
-              test/abnormal-termination.browser.e2e.ts test/self-profiling.browser.e2e.ts
-              test/webview-departed-frames.browser.e2e.ts test/webview-frame-mask.browser.e2e.ts
-              test/webview-scripted-moves.browser.e2e.ts test/webview-stale-attach.browser.e2e.ts
-              test/webview-subframe-capture.browser.e2e.ts test/webview-subframe-resources.browser.e2e.ts
+            args: ''
             browsers: chromium firefox webkit
-          - shard: instrumentation-b
+          - shard: instrumentation-serial-2
             package: '@bugsee/instrumentation-tests'
-            args: >-
-              test/host-exit-upgrade.e2e.ts test/instrumentation.e2e.ts test/latch-lifetime.browser.e2e.ts
-              test/replay-canvas-blocked.browser.e2e.ts test/replay-masking.browser.e2e.ts test/trusted-types.browser.e2e.ts
-              test/webview-first-report.browser.e2e.ts test/webview-late-port.browser.e2e.ts
-              test/zone-rejection.browser.e2e.ts
+            args: ''
             browsers: chromium firefox webkit
-          - shard: instrumentation-c
+          - shard: instrumentation-serial-3
             package: '@bugsee/instrumentation-tests'
-            args: >-
-              test/async-origin.adapters.browser.e2e.ts test/catch-log-rethrow.browser.e2e.ts
-              test/legacy-cleanup.browser.e2e.ts test/marker-journal-recovery.browser.e2e.ts
-              test/reload-recovery.browser.e2e.ts test/replay-canvas-trusted-types.browser.e2e.ts
-              test/report-block-webworker.browser.e2e.ts test/webview-page-tampering.browser.e2e.ts
-              test/webview-unheard-top.browser.e2e.ts
+            args: ''
             browsers: chromium firefox webkit
-          - shard: instrumentation-rest
+          - shard: instrumentation-serial-4
             package: '@bugsee/instrumentation-tests'
-            args: >-
-              --exclude test/abnormal-termination.browser.e2e.ts --exclude test/async-origin.adapters.browser.e2e.ts
-              --exclude test/catch-log-rethrow.browser.e2e.ts --exclude test/host-exit-upgrade.e2e.ts
-              --exclude test/instrumentation.e2e.ts --exclude test/latch-lifetime.browser.e2e.ts
-              --exclude test/legacy-cleanup.browser.e2e.ts --exclude test/marker-journal-recovery.browser.e2e.ts
-              --exclude test/reload-recovery.browser.e2e.ts --exclude test/replay-canvas-blocked.browser.e2e.ts
-              --exclude test/replay-canvas-trusted-types.browser.e2e.ts --exclude test/replay-masking.browser.e2e.ts
-              --exclude test/report-block-webworker.browser.e2e.ts --exclude test/self-profiling.browser.e2e.ts
-              --exclude test/trusted-types.browser.e2e.ts --exclude test/webview-departed-frames.browser.e2e.ts
-              --exclude test/webview-first-report.browser.e2e.ts --exclude test/webview-frame-mask.browser.e2e.ts
-              --exclude test/webview-late-port.browser.e2e.ts --exclude test/webview-page-tampering.browser.e2e.ts
-              --exclude test/webview-scripted-moves.browser.e2e.ts --exclude test/webview-stale-attach.browser.e2e.ts
-              --exclude test/webview-subframe-capture.browser.e2e.ts
-              --exclude test/webview-subframe-resources.browser.e2e.ts --exclude test/webview-unheard-top.browser.e2e.ts
-              --exclude test/zone-rejection.browser.e2e.ts
+            args: ''
             browsers: chromium firefox webkit
-          - shard: nextjs-source-maps
+          - shard: instrumentation-serial-5
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-6
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-7
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-8
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-9
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-10
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-11
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-12
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-13
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-14
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-15
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-16
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-17
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-18
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-19
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-serial-20
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-parallel-1
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: instrumentation-parallel-2
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
+          - shard: nextjs-source-maps-1
             package: '@bugsee/nextjs-e2e'
-            args: test/source-maps.e2e.ts
+            args: test/source-maps.1.e2e.ts
+            browsers: chromium
+          - shard: nextjs-source-maps-2
+            package: '@bugsee/nextjs-e2e'
+            args: test/source-maps.2.e2e.ts
+            browsers: chromium
+          - shard: nextjs-source-maps-3
+            package: '@bugsee/nextjs-e2e'
+            args: test/source-maps.3.e2e.ts
+            browsers: chromium
+          - shard: nextjs-source-maps-4
+            package: '@bugsee/nextjs-e2e'
+            args: test/source-maps.4.e2e.ts
+            browsers: chromium
+          - shard: nextjs-source-maps-5
+            package: '@bugsee/nextjs-e2e'
+            args: test/source-maps.5.e2e.ts
             browsers: chromium
           - shard: nextjs-clean-install
             package: '@bugsee/nextjs-e2e'
             args: test/clean-install.e2e.ts
             browsers: ''
-          - shard: nextjs-rest
+          - shard: nextjs-rest-1
             package: '@bugsee/nextjs-e2e'
-            args: --exclude test/source-maps.e2e.ts --exclude test/clean-install.e2e.ts
+            args: test/cache-components.e2e.ts test/middleware-upload.e2e.ts test/packed-config.e2e.ts
+            browsers: chromium
+          - shard: nextjs-rest-2
+            package: '@bugsee/nextjs-e2e'
+            args: >-
+              --exclude test/source-maps.1.e2e.ts --exclude test/source-maps.2.e2e.ts --exclude test/source-maps.3.e2e.ts
+              --exclude test/source-maps.4.e2e.ts --exclude test/source-maps.5.e2e.ts --exclude test/clean-install.e2e.ts
+              --exclude test/cache-components.e2e.ts --exclude test/middleware-upload.e2e.ts
+              --exclude test/packed-config.e2e.ts
             browsers: chromium # what source-maps uses: a new nextjs-e2e file lands here first
           - shard: nuxt
             package: '@bugsee/nuxt-e2e'
@@ -391,7 +535,7 @@ jobs:
       # `git clean -ffdx` removes the stale copy a developer's machine happens to have. So node
       # resolved to `undefined` here for as long as this job has existed, its whole instrumentation
       # suite was skipped, and the run went green on 133 tests where a developer ran 195. The real
-      # guard is now inside the harness (instrumentation.e2e.ts THROWS when node does not resolve);
+      # guard is now inside the harness (instrumentation.suite.ts THROWS when node does not resolve);
       # these version checks remain as a fast, readable failure for a genuinely missing runtime.
       - name: Verify the runtime matrix is complete
         run: |
@@ -515,12 +659,14 @@ jobs:
         run: scripts/free-e2e-ports.sh
 
       # Built on their own, with no arguments: what follows `--` enters the hash of every turbo task, so the one-command form
-      # missed the cache for every dependency in every shard (30 builds, about 50 s). The restored entries are the `typecheck`
-      # job's, of this commit or of an earlier one.
+      # missed the cache for every dependency in every shard (30 builds, about 50 s). The restored entries are the `build`
+      # job's, of this commit.
       - name: Build the suite's dependencies (turbo)
         run: pnpm exec turbo run build --filter=${{ matrix.package }}^...
 
       - name: E2E suites (turbo run test:e2e)
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
         run: pnpm exec turbo run test:e2e --only --filter=${{ matrix.package }} -- ${{ matrix.args }}
 
       # `always()` so a CANCELLED or failed run cleans up after itself instead of leaving
@@ -533,7 +679,7 @@ jobs:
   e2e:
     name: E2E (node · bun · real frameworks)
     if: always()
-    needs: [e2e-suite]
+    needs: [build, e2e-suite]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
