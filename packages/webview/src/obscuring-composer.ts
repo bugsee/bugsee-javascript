@@ -35,6 +35,7 @@ import {
   type SecureDocument,
   type SecureWindow,
 } from './obscuring-source';
+import { awaitPaint, type PaintWait } from './paint';
 import type { SecureArea } from './protocol';
 import type { SecureSignal } from './secure-signal';
 import { createSecureWatch } from './secure-watch';
@@ -653,6 +654,9 @@ export function createObscuringComposer(opts: {
   let postSeq = 0;
   /** Set once this document said goodbye (pagehide): it posts nothing more (a page's own later `pagehide` listener may still change the DOM), until restored from the bfcache. */
   let farewell = false;
+  /** A sub-frame says `u: 1` while its document has not painted (#965). */
+  let paint: PaintWait | undefined;
+  const unpaintedMark = (): { u?: 1 } => (paint?.pending() ? { u: 1 } : {});
   const nextSeq = (): number => {
     postSeq += 1;
     return postSeq;
@@ -667,6 +671,21 @@ export function createObscuringComposer(opts: {
   const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
+  /** A frame's NEW document that has not painted (`u: 1`): the old one's pixels may still be on screen (#965), so the frame is, or stays, masked whole
+   *  until it reports without the mark. False where nothing is held: a first document has no old pixels under it (#921 / #926). */
+  const heldUnpainted = (u: unknown, win: object, another: boolean): boolean => {
+    if (u !== 1) {
+      return false;
+    }
+    if (staleWins.has(win)) {
+      return true;
+    }
+    if (another) {
+      loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
+      staleWins.add(win);
+    }
+    return another;
+  };
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
     try {
@@ -1336,6 +1355,7 @@ export function createObscuringComposer(opts: {
             n: instance,
             q: nextSeq(),
             ...proof,
+            ...unpaintedMark(),
             // a report of the initial `about:blank` must not end a parent's wait for the real document (#921)
             ...((document as unknown as { URL?: unknown }).URL === 'about:blank' ? { b: 1 } : {}),
           },
@@ -1430,6 +1450,7 @@ export function createObscuringComposer(opts: {
             n: instance,
             q: nextSeq(),
             ...unheardMark,
+            ...unpaintedMark(),
           },
           '*',
         );
@@ -1453,6 +1474,7 @@ export function createObscuringComposer(opts: {
           q?: unknown;
           h?: unknown;
           b?: unknown;
+          u?: unknown;
         }
       | null
       | undefined;
@@ -1532,6 +1554,7 @@ export function createObscuringComposer(opts: {
     const mark = loadMark.get(win);
     // the mask of a frame whose document loaded again lifts only for a report that is provably not the old document's: a NEW instance, or one sent after that load
     if (
+      !heldUnpainted(data.u, win, childAreas.has(win) && reported !== reportedInstance.get(win)) &&
       staleWins.has(win) &&
       mark !== undefined &&
       (reported !== mark.n || (seq !== undefined && seq > mark.q))
@@ -1637,8 +1660,11 @@ export function createObscuringComposer(opts: {
                 syncAttachments(); // what replaced the document may be attached to by now
                 return;
               }
-              const data = message as { areas?: unknown } | null;
-              staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
+              const data = message as { areas?: unknown; u?: unknown } | null;
+              const key = win as object;
+              if (!heldUnpainted(data?.u, key, areasDoc.has(key) && areasDoc.get(key) !== doc)) {
+                staleWins.delete(key); // the parent reads this document itself: nothing silent about it
+              }
               if (unheard.get(win as object)?.doc !== doc) {
                 unheard.delete(win as object); // the unheard script was another document's
               }
@@ -2183,6 +2209,9 @@ export function createObscuringComposer(opts: {
       startFailed = false;
       syncAttachments(); // the child frames already in the page
       rootsAreLate = true;
+      paint?.stop(); // a restart: never two waits
+      paint =
+        isTopFrame || deaf ? undefined : awaitPaint(opts.selfWindow ?? window, document, emit); // then a report without `u`
       holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
@@ -2192,6 +2221,7 @@ export function createObscuringComposer(opts: {
     stop(): void {
       stopped = true;
       endHold?.();
+      paint?.stop();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
       cancelRepeat();
       try {
