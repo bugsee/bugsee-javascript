@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -27,9 +27,7 @@ interface Area {
   focused?: boolean;
 }
 
-describe.each(
-  perFrameScript(ENGINES),
-)('sandboxed frames without allow-scripts - real $name, $frameName', (engine) => {
+describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frameShipped: Shipped;
@@ -59,7 +57,7 @@ describe.each(
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-sandbox-'));
     full = await buildShipped(outDir);
-    frameShipped = await buildShipped(outDir, engine.frameName);
+    frameShipped = await buildShipped(outDir, FRAME_NAME);
     browser = await engine.launch();
   }, 180_000);
   afterAll(async () => {
