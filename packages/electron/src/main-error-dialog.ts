@@ -14,13 +14,14 @@ type ErrorListener = (error: unknown) => void;
 interface ProcessLike {
   listeners?(event: string): unknown[];
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
   off?(event: string, listener: (...args: unknown[]) => void): unknown;
   listenerCount?(event: string, ...rest: unknown[]): number;
 }
 
 const EVENT = 'uncaughtException';
-/** Emitted for an exception Node raises, before any listener of it has run. */
-const MONITOR = 'uncaughtExceptionMonitor';
+/** `node:domain` adds a listener of this name next to any other, and leaves it there: nobody's handler. */
+const DOMAINS_OWN = 'domainUncaughtExceptionClear';
 
 /**
  * Electron's built-in listener, told by its source: the dialog's title, the call that shows it, and the listener count it decides
@@ -89,25 +90,19 @@ export interface MainErrorDialogDeps {
 /**
  * Show Electron's error dialog for an exception only the SDK and Electron listen for. Returns the removal.
  *
- * The listener added here runs after the SDK's, so the report has been filed (its marker is on disk, and it is delivered on the
- * next start if the application is ended from the dialog). Electron's dialog then comes when it would have.
+ * The listener added here is put first, so it counts the listeners where Electron's does: what was added with `once` or
+ * `prependOnceListener` has run, or not yet, for both alike. Electron's listener shows the dialog in a later microtask, so the
+ * SDK's listeners have filed the report by then.
  */
 export function installMainErrorDialog(deps: MainErrorDialogDeps): () => void {
   const proc = deps.proc as ProcessLike;
-  // Who listened when the exception was raised: an application's `once` listener is gone by the time ours runs.
-  let raised: { readonly error: unknown; readonly listeners: unknown[] } | undefined;
-  const onMonitor = (error: unknown): void => {
-    raised = { error, listeners: exceptionListeners(proc) };
-  };
   const onException = (error: unknown): void => {
-    // Without a monitor event (an `emit` of the exception by hand, as Electron does when the app's entry fails to load) the
-    // listeners are read now.
-    const listeners =
-      raised !== undefined && raised.error === error ? raised.listeners : exceptionListeners(proc);
-    raised = undefined;
     const ours = (l: unknown): boolean =>
-      l === deps.listener || l === onException || deps.sdkListeners.includes(l);
-    if (!listeners.every(ours)) return; // the application's own: it handles the exception
+      l === deps.listener ||
+      l === onException ||
+      deps.sdkListeners.includes(l) ||
+      (l as { name?: unknown }).name === DOMAINS_OWN;
+    if (!exceptionListeners(proc).every(ours)) return; // the application's own: it handles the exception
     try {
       runAlone(proc, deps.listener, error);
     } catch (failure) {
@@ -115,7 +110,6 @@ export function installMainErrorDialog(deps: MainErrorDialogDeps): () => void {
     }
   };
   const release = (): void => {
-    proc.off?.(MONITOR, onMonitor);
     proc.off?.(EVENT, onException);
     proc.off?.('removeListener', onRemoved);
   };
@@ -123,8 +117,7 @@ export function installMainErrorDialog(deps: MainErrorDialogDeps): () => void {
   const onRemoved = (event: unknown, listener: unknown): void => {
     if (event === EVENT && listener === deps.listener) release();
   };
-  proc.on?.(MONITOR, onMonitor);
-  proc.on?.(EVENT, onException);
+  proc.prependListener?.(EVENT, onException);
   proc.on?.('removeListener', onRemoved);
   return release;
 }

@@ -111,6 +111,10 @@ const checks: Array<[string, boolean]> = [
     JSON.stringify(r.logs ?? '').includes('RENDERER-LOG-MARKER'),
   ],
   ['onError collected nothing', Array.isArray(r.errors) && r.errors.length === 0],
+  [
+    'an uncaught exception in main still gets the Electron error dialog, once',
+    JSON.stringify(r.dialogs) === '["A JavaScript error occurred in the main process"]',
+  ],
 ];
 console.log(
   `electron ${r.electron} · chrome ${r.chrome} · node ${r.node} · getDisplayMedia ${r.displayMedia} · perms ${JSON.stringify(r.perms)}`,

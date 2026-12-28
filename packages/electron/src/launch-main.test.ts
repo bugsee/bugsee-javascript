@@ -2400,12 +2400,12 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     const { proc, shown, start } = setUp();
     start();
     const error = new Error('boom');
-    proc.emit('uncaughtExceptionMonitor', error);
     proc.emit('uncaughtException', error);
     expect(shown).toEqual([error]);
   });
 
-  const monitors = (proc: EventEmitter) => proc.listenerCount('uncaughtExceptionMonitor');
+  /** How many listeners `launchMain` itself added: Electron's and node's are the other two. */
+  const added = (proc: EventEmitter) => proc.listenerCount('removeListener');
 
   it.each<[string, { type?: string; catches?: boolean; electrons?: boolean }]>([
     ['a utility process', { type: 'utility' }],
@@ -2415,7 +2415,7 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
   ])('watches nothing in %s', (_label, overrides) => {
     const { proc, start } = setUp(overrides);
     start();
-    expect(monitors(proc)).toBe(0);
+    expect(added(proc)).toBe(0);
   });
 
   it('reports a process that will not let the listener go, and still stops', async () => {
@@ -2431,13 +2431,13 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     expect(fake.stop).toHaveBeenCalled();
   });
 
-  it('takes its monitor off when the client stops', async () => {
+  it('takes its listeners off when the client stops', async () => {
     const { proc, start } = setUp();
     const client = start();
-    expect(monitors(proc)).toBe(1);
+    expect(added(proc)).toBe(1);
     expect(proc.listenerCount('uncaughtException')).toBe(3); // Electron's, node's and ours
     await client.stop();
-    expect(monitors(proc)).toBe(0);
+    expect(added(proc)).toBe(0);
     expect(proc.listenerCount('uncaughtException')).toBe(2);
   });
 });
