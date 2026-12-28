@@ -125,6 +125,21 @@ describe('a frame element moved with no DOM record (#913)', () => {
     expect(c.last()).toEqual([201]);
   });
 
+  it('is posted once more a sample later, for where it came to rest', async () => {
+    const f = frame();
+    f.add();
+    const c = compose({ resizeObserver: Quiet });
+    f.report([AREA]);
+    await settle();
+    f.at.top = 200;
+    moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(c.last()).toEqual([201]);
+    f.at.top = 260; // and no further callback
+    await vi.advanceTimersByTimeAsync(100);
+    expect(c.last()).toEqual([261]);
+  });
+
   it('says nothing for a callback that finds it where it was posted', async () => {
     const f = frame();
     f.add();
