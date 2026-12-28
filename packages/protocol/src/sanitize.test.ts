@@ -2189,4 +2189,11 @@ describe('sanitizeBody — batch messages as clients write them', () => {
       whole.replace('p4ss', encodeURIComponent(R)),
     );
   });
+
+  it('masks a list of values straight under the head, with no empty line', () => {
+    const whole = part(
+      `POST /a HTTP/1.1${CR}Content-Type: application/json${CR}[{"password":"p4ss"}]`,
+    );
+    expect(sanitizeBody(whole, mx)).not.toContain('p4ss');
+  });
 });

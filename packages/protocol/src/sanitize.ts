@@ -743,7 +743,7 @@ function redactHttpMessage(
   const blank = BLANK_LINE.exec(message);
   const head = blank === null ? message : message.slice(0, blank.index);
   // no line between the head and the body, or no head: a body that names a sensitive key is in there, on a line of its own
-  const brace = head.search(/^[ \t]*\{/m);
+  const brace = head.search(/^[ \t]*[[{]/m);
   if (brace >= 0 && namesSensitiveKey(head.slice(brace))) {
     return REDACTED;
   }
