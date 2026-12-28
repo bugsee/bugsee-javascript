@@ -107,7 +107,7 @@ self-hosted runner must never run it — see the header of `ci.yml`):
 | Required check (aggregator) | Jobs it waits for |
 |---|---|
 | `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, tsc, consumer types, dist source-map check) · `coverage` × 5 package shards · `harness-unit` · `unit-node24` (every package's unit tests on Node 24) |
-| `E2E (node · bun · real frameworks)` | `e2e-suite` × 15 shards (instrumentation runtimes / browsers / marker-journal / stackless-followup / rest, nextjs source-maps / clean-install / rest, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun) |
+| `E2E (node · bun · real frameworks)` | `e2e-suite` × 14 shards (instrumentation a / b / c / rest, split by measured time, nextjs source-maps / clean-install / rest, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun) |
 
 Branch protection requires only the two aggregator names; each aggregator runs `if: always()` and fails
 unless every job it needs succeeded (failed, cancelled and skipped all fail it). The shard tables are
