@@ -651,6 +651,34 @@ describe('the lists of our own, as the built-ins make them', () => {
     expect(closed).toBe(1);
   });
 
+  it('ArrayFrom converts `length` once, as the built-in does', async () => {
+    const { ArrayFrom } = await loadWithOld();
+    let conversions = 0;
+    const length = {
+      valueOf() {
+        conversions += 1;
+        return 2;
+      },
+    };
+    const source = { length: length as unknown as number, 0: 'a', 1: 'b' };
+    expect(ArrayFrom(source)).toEqual(['a', 'b']);
+    expect(conversions).toBe(1);
+  });
+
+  it.each([
+    [3n, TypeError],
+    [Number.POSITIVE_INFINITY, RangeError],
+    [2 ** 32, RangeError],
+  ])('ArrayFrom refuses a `length` of %s, as the built-in does', async (length, error) => {
+    const { ArrayFrom } = await loadWithOld();
+    // the mapper bounds a list that is not refused
+    const stop = (): never => {
+      throw new Error('not refused');
+    };
+    const source = { length: length as number, 0: 'a' };
+    expect(() => ArrayFrom(source, stop)).toThrow(error);
+  });
+
   it('a mapper is handed the value and the index, and nothing else', async () => {
     const { ArrayFrom } = await loadWithOld();
     const map = (...args: unknown[]): unknown => args;

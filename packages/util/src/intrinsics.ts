@@ -91,7 +91,9 @@ const listFrom = (
     for (const value of source as Iterable<unknown>) add(value);
   } else {
     const list = source as ArrayLike<unknown>;
-    const { length } = list;
+    // converted once, and refused above the longest array, as the built-in does
+    const length = +list.length;
+    if (length > 4294967295) throw new RangeError('Invalid array length');
     // not `i < length`: a fraction of an index is none
     for (let i = 0; i + 1 <= length; i += 1) add(list[i]);
   }
