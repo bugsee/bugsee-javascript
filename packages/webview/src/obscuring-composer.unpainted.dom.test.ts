@@ -790,7 +790,7 @@ describe('the messages a paint mark costs (#965)', () => {
     ['one area more', [A, B], {}],
     ['proof it did not have', [A], { h: 1 }],
     ['that it receives no events', [A], { h: 0 }],
-    ['more areas than are read', Array.from({ length: 1001 }, () => A), {}],
+    ['more areas than are read', Array.from({ length: 1025 }, () => A), {}],
   ])('posts where the report without the mark brings %s', (_, areas, extra) => {
     const { pushed, say } = reported();
     say([A], { u: 1, q: 1 });
@@ -817,6 +817,44 @@ describe('the messages a paint mark costs (#965)', () => {
     bubble(f.win, [A], false, { n: 'one', q: 1, u: 1, h: 0 });
     const posts = pushed.length;
     bubble(f.win, [A], false, { n: 'one', q: 2 });
+    expect(pushed.length).toBeGreaterThan(posts);
+  });
+
+  // the re-signals that cover a message lost on the way are armed by the change that follows it (#962)
+  it.each([
+    ['unanswered', true, 1],
+    ['answered', false, 0],
+  ])('leaves a signal that is %s to the record of it', (_, out, asked) => {
+    const skip = vi.fn(() => out);
+    const signal = { skip, out: () => out, clear: () => {}, pulled: () => {} };
+    const f = reusedWindowFrame(false);
+    compose({ signal });
+    bubble(f.win, [A], true, { n: 'one', u: 1, q: 1 });
+    const before = skip.mock.calls.length;
+    bubble(f.win, [A], true, { n: 'one', q: 2 });
+    expect(skip.mock.calls.length - before).toBe(asked);
+  });
+
+  it('posts where composing the marked report failed', () => {
+    const f = reusedWindowFrame(false);
+    const { pushed } = compose();
+    const rect = f.frame.getBoundingClientRect;
+    f.frame.getBoundingClientRect = () => {
+      throw new Error('torn down');
+    };
+    bubble(f.win, [A], true, { n: 'one', u: 1, q: 1 });
+    f.frame.getBoundingClientRect = rect;
+    const posts = pushed.length;
+    bubble(f.win, [A], true, { n: 'one', q: 2 });
+    expect(pushed.length).toBeGreaterThan(posts);
+    expect(pushed.at(-1)).toEqual([PLACED_A]);
+  });
+
+  it('posts where the report without the mark no longer says its script hears events', () => {
+    const { pushed, say } = reported();
+    say([A], { u: 1, q: 1, h: 1 });
+    const posts = pushed.length;
+    say([A], { q: 2 });
     expect(pushed.length).toBeGreaterThan(posts);
   });
 

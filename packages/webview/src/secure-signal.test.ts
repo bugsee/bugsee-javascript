@@ -18,6 +18,17 @@ describe('createSecureSignal', () => {
     vi.unstubAllGlobals();
   });
 
+  it('says whether a signal is unanswered', () => {
+    expect(signal.out()).toBe(false);
+    signal.sent();
+    expect(signal.out()).toBe(true);
+    signal.pulled();
+    expect(signal.out()).toBe(false);
+    signal.sent();
+    signal.clear();
+    expect(signal.out()).toBe(false);
+  });
+
   it('skips nothing until a timer of the page has run, and never where none does', () => {
     const own = createSecureSignal(
       () => {},

@@ -194,8 +194,8 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     await expect.poll(pulled, { timeout: 10_000 }).toEqual([NEW_FIELD]);
   });
 
-  /** Recorded on an Android 14 phone: the old field whole and unmasked in two pictures this far apart, the frame leaving for an empty page. */
-  const RECORDED_GAP_MS = 79;
+  /** The longest the old picture was recorded on a phone after a navigation (iOS 84 ms, Android 110 ms). */
+  const RECORDED_GAP_MS = 110;
 
   it.each([
     { name: 'an empty page, scripted frame', target: 'empty', script: true },

@@ -239,7 +239,7 @@ export function createObscuringComposer(opts: {
   /** A parent reading a frame where nothing it could hold for is on screen (#965): no wait for that frame's paint, and no post when it comes. */
   noPaintWait?: boolean;
   /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
-  signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
+  signal?: Pick<SecureSignal, 'skip' | 'out' | 'clear' | 'pulled'>;
   /** Where a collection/compose failure is reported. */
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
@@ -1710,7 +1710,8 @@ export function createObscuringComposer(opts: {
     const before = childAreas.get(win);
     const next = areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(areas); // drop malformed/non-finite rects before composing
     childAreas.set(win, next);
-    if (onlyMark && sameAreas(before, next)) {
+    // (not while a signal is unanswered, which may have been lost, nor after a failed compose: `emit` sees to both)
+    if (onlyMark && !composeBroken && !signal?.out() && sameAreas(before, next)) {
       return; // the report that only drops `u`, of a frame that was not held: what native masks is what it was
     }
     source.invalidate(); // this post is the new baseline for the change gate
