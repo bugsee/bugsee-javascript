@@ -359,21 +359,22 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         .toBeLessThan(Number.POSITIVE_INFINITY);
       const [firstAt, first] = await posted(coversNew);
       const [exactAt] = await posted(exact);
-      // of each stall of the page's thread, what fell between that update and the post: the rest could not delay it
-      const stall = await page.evaluate(
-        ([since, until]) =>
-          Math.max(
-            0,
-            ...(window as unknown as { __gaps: [number, number][] }).__gaps.map(
-              ([time, gap]) => Math.min(time, until) - Math.max(since, time - gap),
+      // of each stall of the page's thread, what fell between that update and a post: the rest could not delay it
+      const stalled = (at: number): Promise<number> =>
+        page.evaluate(
+          ([since, until]) =>
+            Math.max(
+              0,
+              ...(window as unknown as { __gaps: [number, number][] }).__gaps.map(
+                ([time, gap]) => Math.min(time, until) - Math.max(since, time - gap),
+              ),
             ),
-          ),
-        [rendered, acted + exactAt] as const,
-      );
+          [rendered, acted + at] as const,
+        );
       expect(
         firstAt - unrendered,
         'ms from the first rendering update after the move to the post that covers it',
-      ).toBeLessThan(LATE_MS + stall);
+      ).toBeLessThan(LATE_MS + (await stalled(firstAt)));
       // until two frames have run, the old place is still covered (#1021)
       for (const old of prior) {
         expect(
@@ -384,7 +385,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       expect(
         exactAt - unrendered,
         'ms from the first rendering update after the move to the post of it alone',
-      ).toBeLessThan(LATE_MS + NARROW_MS + stall);
+      ).toBeLessThan(LATE_MS + NARROW_MS + (await stalled(exactAt)));
       follows(await pushed(page), expected, slack);
       // a pull once two frames have run answers it alone, the old place given up
       await expect

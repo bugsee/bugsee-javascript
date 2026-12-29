@@ -4,6 +4,15 @@ import { createObscuringComposer } from './obscuring-composer';
 import { paintTrailFor } from './paint-trail';
 import { getShadowTracker } from './shadow-roots';
 
+// the engine's frames, pinned by the trail's module when it loads: a test can hold them
+const engine = vi.hoisted(() => {
+  const real = globalThis.requestAnimationFrame;
+  const state = { held: false };
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) =>
+    state.held ? 0 : real(callback)) as typeof requestAnimationFrame;
+  return state;
+});
+
 // #1000: a frame runs its own copy of the script, and that copy is stopped while the document stays. A parent that can read the
 // document must take the frame over then, not at whatever next makes it reconcile; one that cannot must mask the frame whole.
 getShadowTracker();
@@ -11,6 +20,7 @@ getShadowTracker();
 const made: Array<{ stop(): void }> = [];
 afterEach(() => {
   for (const c of made.splice(0)) c.stop();
+  engine.held = false;
   document.body.innerHTML = '';
 });
 const settle = () => new Promise((r) => setTimeout(r, 400));
@@ -146,8 +156,7 @@ describe('a frame whose own script is stopped, the parent able to read it (#1000
 
   // the script's last report may still be painted when the parent's own reading of the frame says otherwise (#1021)
   it('keeps what the stopped script had reported covered beside what the parent reads', async () => {
-    // no frame runs: what is given up stays given
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+    engine.held = true; // no frame runs: what is given up stays given
     const { inner, script, published, last } = page({ trail: true });
     const { own } = script();
     await settle();
@@ -158,6 +167,7 @@ describe('a frame whose own script is stopped, the parent able to read it (#1000
       ({ top: 100, left: 20, bottom: 130, right: 120, width: 100, height: 30 }) as DOMRect;
     own.stop();
     await settle();
+    await settle(); // past the 500 ms after which a narrower set would be told
     expect(published.length).toBeGreaterThan(from);
     for (const areas of published.slice(from)) {
       expect(areas.some((a) => a.top <= reported.top && a.bottom >= reported.bottom)).toBe(true);
