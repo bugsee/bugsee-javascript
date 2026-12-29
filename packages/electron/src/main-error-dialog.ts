@@ -2,6 +2,11 @@
 // while that is the sole listener. The SDK's listeners are therefore enough to silence it: the app carries on and nothing is
 // said. This has Electron's own listener show its dialog after all (bugsee-javascript#1014).
 import {
+  createEventLoopWatchdog,
+  type EventLoopWatchdog,
+  type EventLoopWatchdogDeps,
+} from '@bugsee/node';
+import {
   ObjectGetOwnPropertyDescriptor,
   ObjectHasOwn,
   ObjectIsExtensible,
@@ -56,7 +61,12 @@ export function findElectronErrorListener(proc: object): ErrorListener | undefin
  * that it is alone. What it does next (the dialog) happens later, with the process as it was. A process that is frozen, or whose
  * `listenerCount` someone else has replaced, is left alone, and there is no dialog.
  */
-function runAlone(proc: ProcessLike, listener: ErrorListener, error: unknown): void {
+function runAlone(
+  proc: ProcessLike,
+  listener: ErrorListener,
+  error: unknown,
+  showing: (() => void) | undefined,
+): void {
   if (ObjectHasOwn(proc, 'listenerCount') || !ObjectIsExtensible(proc)) return;
   const count = proc.listenerCount as NonNullable<ProcessLike['listenerCount']>;
   function alone(this: unknown, event: string, ...rest: unknown[]): number {
@@ -68,6 +78,7 @@ function runAlone(proc: ProcessLike, listener: ErrorListener, error: unknown): v
   }
   proc.listenerCount = alone;
   try {
+    showing?.();
     ReflectApply(listener, proc, [error]);
   } finally {
     // it never asked
@@ -84,7 +95,54 @@ export interface MainErrorDialogDeps {
   listener: ErrorListener;
   /** The `uncaughtException` listeners the SDK added. */
   sdkListeners: readonly unknown[];
+  /** Called just before Electron's listener runs to show the dialog. */
+  showing?: () => void;
   onError?: (error: unknown) => void;
+}
+
+export interface DialogTime {
+  /** A dialog is about to block the main process. */
+  opens(): void;
+  /** Whether a stall that began at `startedAt` and was measured at `measuredAt` (both `Date.now()`) is a dialog's. */
+  covers(startedAt: number, measuredAt: number): boolean;
+}
+
+/**
+ * When Electron's dialog was open. It ends at the first timer after it opened: the dialog is shown from a microtask and blocks,
+ * so no timer runs before it is closed.
+ */
+export function createDialogTime(): DialogTime {
+  const spans: { from: number; to: number }[] = [];
+  return {
+    opens(): void {
+      const span = { from: Date.now(), to: Number.POSITIVE_INFINITY };
+      spans.push(span);
+      setTimeout(() => {
+        span.to = Date.now();
+      }, 0);
+    },
+    covers: (startedAt, measuredAt) =>
+      spans.some((span) => measuredAt > span.from && startedAt < span.to),
+  };
+}
+
+/**
+ * The `hangWatchdogFactory` that does not report the dialog as a hang. The watchdog runs on: the dialog is the only thing left
+ * out, and a hang from before it, delivered once it closes, is still reported.
+ */
+export function watchdogOutsideDialog(
+  dialog: DialogTime,
+  create: (deps: EventLoopWatchdogDeps) => EventLoopWatchdog = createEventLoopWatchdog,
+): (deps: EventLoopWatchdogDeps) => EventLoopWatchdog {
+  return (deps) =>
+    create({
+      ...deps,
+      onHang: (level, durationMs, startedAt) => {
+        if (!dialog.covers(startedAt, startedAt + durationMs)) {
+          deps.onHang(level, durationMs, startedAt);
+        }
+      },
+    });
 }
 
 /**
@@ -96,26 +154,40 @@ export interface MainErrorDialogDeps {
  */
 export function installMainErrorDialog(deps: MainErrorDialogDeps): () => void {
   const proc = deps.proc as ProcessLike;
+  let released = false;
   const onException = (error: unknown): void => {
+    // An emit runs over a copy of the listeners, so this can run after its removal, or after Electron's was removed.
+    const listeners = exceptionListeners(proc);
+    if (released || !listeners.includes(deps.listener)) return;
     const ours = (l: unknown): boolean =>
       l === deps.listener ||
       l === onException ||
       deps.sdkListeners.includes(l) ||
       (l as { name?: unknown }).name === DOMAINS_OWN;
-    if (!exceptionListeners(proc).every(ours)) return; // the application's own: it handles the exception
+    if (!listeners.every(ours)) return; // the application's own: it handles the exception
     try {
-      runAlone(proc, deps.listener, error);
+      runAlone(proc, deps.listener, error, deps.showing);
     } catch (failure) {
       reportGuarded(deps.onError, failure); // a throw out of here would end the process
     }
   };
   const release = (): void => {
+    released = true;
     proc.off?.(EVENT, onException);
     proc.off?.('removeListener', onRemoved);
   };
-  // Without Electron's listener there is no dialog to show, and ours must not stand as a handler of the exception.
+  // Without Electron's listener there is no dialog to show, and ours must not stand as a handler of the exception. Not at once:
+  // `removeAllListeners` walks the live array, and taking ours out of it there makes it throw. It may also be added back.
   const onRemoved = (event: unknown, listener: unknown): void => {
-    if (event === EVENT && listener === deps.listener) release();
+    if (event !== EVENT || listener !== deps.listener) return;
+    queueMicrotask(() => {
+      if (exceptionListeners(proc).includes(deps.listener)) return;
+      try {
+        release();
+      } catch (failure) {
+        reportGuarded(deps.onError, failure);
+      }
+    });
   };
   proc.prependListener?.(EVENT, onException);
   proc.on?.('removeListener', onRemoved);

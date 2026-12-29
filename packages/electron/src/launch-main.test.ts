@@ -2440,4 +2440,38 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     expect(added(proc)).toBe(0);
     expect(proc.listenerCount('uncaughtException')).toBe(2);
   });
+
+  it('keeps the dialog’s time out of hang detection, over the application’s own watchdog', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      const { proc, start, fake } = setUp();
+      const onHang = vi.fn();
+      const made = { start: () => {}, stop: () => {} };
+      let given: ((level: 'fair', durationMs: number, startedAt: number) => void) | undefined;
+      start({
+        hangWatchdogFactory: (deps) => {
+          given = deps.onHang;
+          return made;
+        },
+      });
+      const factory = fake.received?.options.hangWatchdogFactory;
+      expect(factory?.({ thresholds: { fairMs: 1, mediumMs: 2, severeMs: 3 }, onHang })).toBe(made);
+      proc.emit('uncaughtException', new Error('boom'));
+      given?.('fair', 3_000, 9_900);
+      expect(onHang).not.toHaveBeenCalled();
+      vi.setSystemTime(20_000);
+      vi.advanceTimersByTime(0);
+      given?.('fair', 3_000, 21_000);
+      expect(onHang).toHaveBeenCalledExactlyOnceWith('fair', 3_000, 21_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the watchdog alone where there is no dialog to show', () => {
+    const { start, fake } = setUp({ electrons: false });
+    start();
+    expect(fake.received?.options.hangWatchdogFactory).toBeUndefined();
+  });
 });

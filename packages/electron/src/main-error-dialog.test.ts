@@ -1,6 +1,12 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
-import { findElectronErrorListener, installMainErrorDialog } from './main-error-dialog';
+import type { EventLoopWatchdog, EventLoopWatchdogDeps } from '@bugsee/node';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createDialogTime,
+  findElectronErrorListener,
+  installMainErrorDialog,
+  watchdogOutsideDialog,
+} from './main-error-dialog';
 
 // The built-in listener's source, as `String(listener)` gives it on real Electron binaries.
 const ELECTRON_33 =
@@ -233,13 +239,67 @@ describe('installMainErrorDialog', () => {
     expect(shown).toEqual(['boom']);
   });
 
-  it('steps aside once the application has removed Electron’s listener', () => {
+  it('steps aside once the application has removed Electron’s listener', async () => {
     const { proc, shown, electrons } = installed();
     proc.off('uncaughtException', electrons);
+    await Promise.resolve();
     expect(proc.listenerCount('uncaughtException')).toBe(2);
     expect(proc.listenerCount('removeListener')).toBe(0);
     raise(proc, new Error('boom'));
     expect(shown).toEqual([]);
+  });
+
+  it('shows none for an exception raised right after Electron’s listener was removed', () => {
+    const { proc, shown, electrons } = installed();
+    proc.off('uncaughtException', electrons);
+    raise(proc, new Error('boom'));
+    expect(shown).toEqual([]);
+  });
+
+  it.each<[string, (proc: EventEmitter) => void]>([
+    ['of the event', (proc) => proc.removeAllListeners('uncaughtException')],
+    ['of the process', (proc) => proc.removeAllListeners()],
+  ])('lets the application remove all listeners %s', async (_label, removeAll) => {
+    const { proc, shown } = installed();
+    // another listener ahead of ours, as `node:domain`'s is: node then walks the live array while it removes
+    proc.prependListener('uncaughtException', () => {});
+    expect(() => removeAll(proc)).not.toThrow();
+    expect(proc.listenerCount('uncaughtException')).toBe(0);
+    await Promise.resolve();
+    expect(proc.listenerCount('removeListener')).toBe(0);
+    raise(proc, new Error('boom'));
+    expect(shown).toEqual([]);
+  });
+
+  it('stays when the application removes all listeners and adds them back', async () => {
+    const { proc, shown } = installed();
+    const saved = proc.listeners('uncaughtException') as Array<() => void>;
+    proc.removeAllListeners('uncaughtException');
+    for (const listener of saved) proc.on('uncaughtException', listener);
+    await Promise.resolve();
+    raise(proc, 'boom');
+    expect(shown).toEqual(['boom']);
+  });
+
+  it('reports a process that will not let ours go after Electron’s was removed', async () => {
+    const { proc, electrons, onError } = installed();
+    const failure = new Error('no');
+    proc.off('uncaughtException', electrons);
+    proc.off = () => {
+      throw failure;
+    };
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+  });
+
+  it('leaves the dialog to Electron’s listener when removed during the exception’s own emit', () => {
+    const { proc, shown, uninstall, sdkListeners } = installed();
+    proc.prependOnceListener('uncaughtException', () => {
+      for (const listener of sdkListeners) proc.off('uncaughtException', listener as () => void);
+      uninstall();
+    });
+    raise(proc, 'boom');
+    expect(shown).toEqual(['boom']);
   });
 
   it('stays when another listener, or another event’s, is removed', () => {
@@ -256,5 +316,118 @@ describe('installMainErrorDialog', () => {
     uninstall();
     expect(proc.listenerCount('uncaughtException')).toBe(3);
     expect(proc.listenerCount('removeListener')).toBe(0);
+  });
+});
+
+describe('the dialog’s time and hang detection', () => {
+  /** A clock and a timer queue by hand: the timer runs only when the test says the main loop turned. */
+  function time() {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const dialog = createDialogTime();
+    return {
+      dialog,
+      at: (ms: number) => vi.setSystemTime(ms),
+      turn: () => vi.advanceTimersByTime(0),
+    };
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('covers nothing before any dialog', () => {
+    const { dialog } = time();
+    expect(dialog.covers(0, 1_000_000)).toBe(false);
+  });
+
+  it('covers a stall measured while the dialog is open, however long that is', () => {
+    const { dialog } = time();
+    dialog.opens();
+    expect(dialog.covers(9_500, 13_000)).toBe(true);
+    expect(dialog.covers(9_500, 900_000)).toBe(true);
+  });
+
+  it('keeps a hang measured before the dialog opened, though delivered after', () => {
+    const { dialog } = time();
+    dialog.opens();
+    expect(dialog.covers(5_000, 8_000)).toBe(false);
+    expect(dialog.covers(5_000, 10_000)).toBe(false);
+  });
+
+  it('ends when the main loop turns again, not before', () => {
+    const { dialog, at, turn } = time();
+    dialog.opens();
+    at(60_000); // the dialog blocks: no timer runs
+    expect(dialog.covers(60_000, 64_000)).toBe(true);
+    turn();
+    expect(dialog.covers(60_000, 64_000)).toBe(false);
+    // a report the watchdog made during the dialog, delivered only now
+    expect(dialog.covers(9_500, 59_000)).toBe(true);
+  });
+
+  it('remembers each of several dialogs', () => {
+    const { dialog, at, turn } = time();
+    dialog.opens();
+    at(20_000);
+    turn();
+    at(30_000);
+    dialog.opens();
+    at(40_000);
+    turn();
+    expect(dialog.covers(9_500, 19_000)).toBe(true);
+    expect(dialog.covers(29_500, 39_000)).toBe(true);
+    expect(dialog.covers(22_000, 28_000)).toBe(false);
+    expect(dialog.covers(41_000, 45_000)).toBe(false);
+  });
+
+  it('hands the watchdog’s hangs on, except those of the dialog', () => {
+    const { dialog } = time();
+    const onHang = vi.fn();
+    const made = {} as EventLoopWatchdog;
+    let deps: EventLoopWatchdogDeps | undefined;
+    const create = watchdogOutsideDialog(dialog, (given) => {
+      deps = given;
+      return made;
+    });
+    const thresholds = { fairMs: 1, mediumMs: 2, severeMs: 3 };
+    expect(create({ thresholds, onHang, heartbeatIntervalMs: 7 })).toBe(made);
+    expect(deps).toMatchObject({ thresholds, heartbeatIntervalMs: 7 });
+    dialog.opens();
+    deps?.onHang('fair', 3_000, 9_900); // measured at 12_900, in the dialog
+    deps?.onHang('medium', 5_000, 4_000); // measured at 9_000, before it
+    expect(onHang.mock.calls).toEqual([['medium', 5_000, 4_000]]);
+  });
+
+  it('makes node’s own watchdog when the application gives none', () => {
+    const { dialog } = time();
+    const watchdog = watchdogOutsideDialog(dialog)({
+      thresholds: { fairMs: 3000, mediumMs: 5000, severeMs: 10_000 },
+      onHang: () => {},
+    });
+    expect(watchdog.start).toBeTypeOf('function');
+    expect(watchdog.stop).toBeTypeOf('function');
+  });
+
+  it.each<[string, (proc: EventEmitter) => void, number]>([
+    ['as the dialog is about to show', () => {}, 1],
+    [
+      'not when the application handles the exception',
+      (p) => p.on('uncaughtException', () => {}),
+      0,
+    ],
+    ['not where no dialog can be shown', (p) => Object.preventExtensions(p), 0],
+  ])('is told %s', (_label, arrange, times) => {
+    const order: string[] = [];
+    const { proc, electrons } = mainProcess(() => order.push('dialog'));
+    const sdks = sdkListens(proc);
+    installMainErrorDialog({
+      proc,
+      listener: electrons,
+      sdkListeners: sdks,
+      showing: () => order.push('showing'),
+    });
+    arrange(proc);
+    raise(proc, new Error('boom'));
+    expect(order).toEqual(times === 1 ? ['showing', 'dialog'] : []);
   });
 });

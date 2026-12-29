@@ -125,9 +125,11 @@ import {
   type IpcMainControlLike,
 } from './main-control';
 import {
+  createDialogTime,
   exceptionListeners,
   findElectronErrorListener,
   installMainErrorDialog,
+  watchdogOutsideDialog,
 } from './main-error-dialog';
 import { createElectronMainReceiver, type IpcMainLike } from './main-receiver';
 import { createElectronNativeCrashSource, createNodeCrashDumpFs } from './native-crash-source';
@@ -600,6 +602,14 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
   const electronsListener =
     (proc as { type?: unknown }).type === 'browser' ? findElectronErrorListener(proc) : undefined;
   const listenersBefore = electronsListener === undefined ? [] : exceptionListeners(proc);
+  // While the dialog is open the main process is blocked: hang detection must not report that.
+  const dialogTime = electronsListener === undefined ? undefined : createDialogTime();
+  if (dialogTime !== undefined) {
+    nodeOptions.hangWatchdogFactory = watchdogOutsideDialog(
+      dialogTime,
+      nodeOptions.hangWatchdogFactory,
+    );
+  }
 
   const { client, internals } = (launch ?? launchCore)(appToken, nodeOptions);
 
@@ -861,6 +871,7 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
       proc,
       listener: electronsListener,
       sdkListeners,
+      ...(dialogTime !== undefined ? { showing: dialogTime.opens } : {}),
       ...(nodeOptions.onError !== undefined ? { onError: nodeOptions.onError } : {}),
     });
   }
