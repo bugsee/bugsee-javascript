@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deferredWrites } from './deferred-writes';
 import { resolveResourceTimingInstall } from './resource-timing-options';
 
 describe('resolveResourceTimingInstall', () => {
@@ -66,6 +67,13 @@ describe('resolveResourceTimingInstall', () => {
     const base = { value: true, defaultOn: false, durationSec: 60 };
     expect(resolveResourceTimingInstall({ ...base, group }).resourceTiming?.group).toBe(group);
     expect(resolveResourceTimingInstall(base).resourceTiming).not.toHaveProperty('group');
+  });
+
+  it('passes defer through, and leaves it out unless given', () => {
+    const defer = deferredWrites(() => () => {});
+    const base = { value: true, defaultOn: false, durationSec: 60 };
+    expect(resolveResourceTimingInstall({ ...base, defer }).resourceTiming?.defer).toBe(defer);
+    expect(resolveResourceTimingInstall(base).resourceTiming).not.toHaveProperty('defer');
   });
 
   it('leaves urlKey and onLimit out unless given (browser capture never carries urlKey)', () => {

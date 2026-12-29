@@ -1,5 +1,6 @@
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
+import { deferredWrites } from './deferred-writes';
 import {
   createResourceTimingSource,
   defaultResourceTimingEnv,
@@ -1259,5 +1260,273 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     const other = setup({}, { carrier: {} });
     other.push(entry({ responseStatus: 200 }));
     expect(other.rows[0]?.[1].id).toBe('p1');
+  });
+});
+
+describe('deferred writing (`defer`)', () => {
+  // A scheduler the test drives: it holds the one planned run.
+  function deferred(opts: Parameters<typeof createResourceTimingSource>[1] = {}) {
+    const planned: Array<{ run: () => void; cancelled: boolean }> = [];
+    const groups: number[] = [];
+    let rowsInGroup = 0;
+    const t = setup(
+      {},
+      {
+        ...opts,
+        defer: deferredWrites((run) => {
+          const job = { run, cancelled: false };
+          planned.push(job);
+          return () => {
+            job.cancelled = true;
+          };
+        }),
+        group: (run) => {
+          rowsInGroup = t.rows.length;
+          run();
+          if (t.rows.length > rowsInGroup) groups.push(t.rows.length - rowsInGroup);
+        },
+      },
+    );
+    const pending = () => planned.filter((j) => !j.cancelled);
+    /** Runs the planned job, `ms` later. */
+    const step = (ms = 0): void => {
+      const job = planned.shift();
+      t.state.clock += ms;
+      t.state.perfNow += ms;
+      if (job !== undefined && !job.cancelled) job.run();
+    };
+    const drain = (ms = 0): void => {
+      while (planned.length > 0) step(ms);
+    };
+    const urls = () =>
+      t.rows.filter(([stage]) => stage === 'before').map(([, event]) => event.url.split('/').pop());
+    return { ...t, planned, pending, step, drain, urls, groups };
+  }
+  const many = (n: number, over: Entry = {}) =>
+    Array.from({ length: n }, (_, i) =>
+      entry({
+        name: `https://cdn.example.com/${i}.png`,
+        startTime: 4_000 + i,
+        responseEnd: 4_500 + i,
+        ...over,
+      }),
+    );
+
+  it('writes nothing until the host runs it, and plans one run for any number of deliveries', () => {
+    const t = deferred();
+    t.push(entry());
+    t.push(entry({ name: 'https://cdn.example.com/b.png' }));
+    expect(t.rows).toEqual([]);
+    expect(t.planned).toHaveLength(1);
+    t.step();
+    expect(t.urls()).toEqual(['a.png?v=1', 'b.png']);
+    expect(t.planned).toHaveLength(0);
+  });
+
+  it('writes 8 resources per run, each run as one group, in the order an immediate source writes them', () => {
+    const immediate = setup();
+    immediate.push(...many(20));
+    immediate.push(entry({ name: 'https://cdn.example.com/late.png' }));
+    const t = deferred();
+    t.push(...many(20));
+    t.push(entry({ name: 'https://cdn.example.com/late.png' }));
+    t.step();
+    expect(t.rows).toHaveLength(16);
+    t.drain();
+    expect(t.groups).toEqual([16, 16, 10]);
+    expect(t.urls()).toEqual(
+      immediate.rows.filter(([s]) => s === 'before').map(([, e]) => e.url.split('/').pop()),
+    );
+  });
+
+  it('gives every row the timestamps of the resource, not of the time it is written', () => {
+    const immediate = setup({}, { urlKey: true });
+    immediate.push(entry());
+    const t = deferred({ urlKey: true });
+    t.push(entry());
+    t.step(30_000);
+    const stamps = (rows: Row[]) =>
+      rows.map(([, e]) => [e.timestamp, (e as { finish?: number }).finish]);
+    expect(stamps(t.rows)).toEqual(stamps(immediate.rows));
+  });
+
+  it('admits against the budget and the window as of the time each entry arrived', () => {
+    // burst 2, 1 per second: an immediate source admits both first entries, then one more per elapsed second
+    const t = deferred({ burst: 2, ratePerSecond: 1, recordingWindowMs: 60_000 });
+    t.push(...many(2));
+    t.state.perfNow += 1_000;
+    t.push(entry({ name: 'https://cdn.example.com/third.png' }));
+    t.push(entry({ name: 'https://cdn.example.com/fourth.png' })); // no token at its arrival
+    t.drain(120_000); // long after the window: still judged as they arrived
+    expect(t.urls()).toEqual(['1.png', '0.png', 'third.png']); // the first delivery goes newest first
+  });
+
+  it('decides an `other` entry against the claims of the time it arrived', () => {
+    const handlers: Array<(stage: NetworkStage, e: NetworkEvent) => void> = [];
+    const beacon = {
+      onAny: (h: (stage: NetworkStage, e: NetworkEvent) => void) => {
+        handlers.push(h);
+        return () => {};
+      },
+    };
+    const report = (url: string) =>
+      handlers[0]?.('before', { url, mechanism: 'beacon' } as NetworkEvent);
+    const t = deferred({ claims: [beacon as never] });
+    const url = 'https://example.com/b';
+    report(url);
+    t.push(entry({ name: url, initiatorType: 'other', startTime: t.state.perfNow }));
+    t.state.perfNow += 5_000;
+    report(url); // a later request of the same URL moves the claim
+    t.drain();
+    expect(t.rows).toEqual([]);
+  });
+
+  it('flushHeld writes everything that waits at once, the held failures too, and cancels the planned run', () => {
+    const t = deferred();
+    t.push(...many(20), entry({ name: 'https://cdn.example.com/bad.png', responseStatus: 404 }));
+    t.source.flushHeld();
+    expect(t.urls()).toHaveLength(21);
+    expect(t.pending()).toHaveLength(0);
+    t.push(entry());
+    expect(t.pending()).toHaveLength(1); // it plans again afterwards
+  });
+
+  it('a failed load found by a deferred run is still held for the resource-error source', () => {
+    const t = deferred();
+    t.push(entry({ responseStatus: 404 }));
+    t.step();
+    expect(t.rows).toEqual([]);
+    t.fire();
+    expect(t.rows).toHaveLength(2);
+  });
+
+  it('judges a held failure as of its arrival too, however late it settles', () => {
+    const t = deferred({ recordingWindowMs: 60_000 });
+    t.push(entry({ responseStatus: 404 }));
+    t.drain(120_000); // its hold is long over: written by the run itself, no timer
+    expect(t.rows).toHaveLength(2);
+  });
+
+  it('writes a failure whose hold is over in its own place, and admits as an immediate source does', () => {
+    const t = deferred({ burst: 2, ratePerSecond: 1 });
+    t.push(entry({ name: 'https://cdn.example.com/held.png', responseStatus: 404 }));
+    t.state.perfNow += 10_000;
+    t.state.clock += 10_000;
+    t.push(entry({ name: 'https://cdn.example.com/ok.png' }));
+    t.push(entry({ name: 'https://cdn.example.com/over.png' }));
+    t.source.flushHeld();
+    expect(t.urls()).toEqual(['held.png', 'ok.png', 'over.png']);
+  });
+
+  it('loses no token to a held entry that settles between two runs of an older batch', () => {
+    const t = deferred({ burst: 10, ratePerSecond: 100 }); // the hold alone refills past the burst
+    const bad = entry({
+      name: 'https://cdn.example.com/held.png',
+      responseStatus: 404,
+      startTime: 4_990,
+      responseEnd: 4_999,
+    });
+    t.push(...many(9), bad); // one delivery, newest first: the held one is in the first run
+    t.step();
+    t.fire(); // its hold ends and it is admitted at the time it is now, later than the rest of the batch arrived
+    t.drain();
+    expect(t.urls()).toHaveLength(10);
+  });
+
+  it('gains no token either: the refill is not measured again from the older batch’s time', () => {
+    const t = deferred({ burst: 10, ratePerSecond: 10 });
+    const bad = entry({
+      name: 'https://cdn.example.com/held.png',
+      responseStatus: 404,
+      startTime: 4_990,
+      responseEnd: 4_999,
+    });
+    t.push(...many(9), bad);
+    t.step();
+    t.fire(); // 100 ms later
+    t.drain(); // one token is left
+    t.state.perfNow += 100; // one more refills
+    t.push(...many(3, { name: 'https://cdn.example.com/next.png' }));
+    t.drain();
+    expect(t.urls()).toHaveLength(12);
+  });
+
+  it('holds a failure that has waited less than the hold for the rest of it, counted from its arrival', () => {
+    const t = deferred();
+    t.push(entry({ responseStatus: 404 }));
+    t.step(60);
+    expect(t.rows).toEqual([]);
+    expect(t.state.timers.at(-1)?.ms).toBe(40);
+  });
+
+  it('what was queued when the source stopped is not written when it starts again', () => {
+    const t = deferred();
+    t.push(entry());
+    t.off();
+    t.source.onAny((stage, event) => t.rows.push([stage, event]));
+    t.push(
+      entry({ name: 'https://cdn.example.com/next.png', startTime: 6_000, responseEnd: 6_050 }),
+    );
+    t.drain();
+    expect(t.urls()).toEqual(['next.png']);
+  });
+
+  it('reports an entry that cannot be written and writes the ones after it', () => {
+    const errors: unknown[] = [];
+    const t = deferred({ onError: (e) => errors.push(e) });
+    t.push(
+      {
+        name: 'https://cdn.example.com/bad.png',
+        initiatorType: 'img',
+        get responseStatus(): number {
+          throw new Error('hostile');
+        },
+      },
+      entry(),
+    );
+    t.drain();
+    expect([t.urls(), errors.length]).toEqual([['a.png?v=1'], 1]);
+  });
+
+  it('stopping the source cancels the run and drops the queue', () => {
+    const t = deferred();
+    t.push(entry());
+    t.off();
+    expect(t.pending()).toHaveLength(0);
+    t.source.flushHeld();
+    expect(t.rows).toEqual([]);
+  });
+
+  it('writes everything once more than 500 wait for a run that does not come', () => {
+    const t = deferred({ burst: 1_000 });
+    t.push(...many(500));
+    expect(t.rows).toEqual([]);
+    t.push(entry());
+    expect(t.rows).toHaveLength(1_002);
+  });
+
+  it('writes at once when the scheduler itself throws, and reports it', () => {
+    const errors: unknown[] = [];
+    const t = setup(
+      {},
+      {
+        defer: deferredWrites(
+          () => {
+            throw new Error('no timers');
+          },
+          (e) => errors.push(e),
+        ),
+      },
+    );
+    t.push(entry());
+    expect(t.rows).toHaveLength(2);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('runs again after a scheduler that calls back at once', () => {
+    const t = setup({}, { defer: deferredWrites((run) => (run(), () => {})) });
+    t.push(...many(20));
+    t.push(entry());
+    expect(t.rows).toHaveLength(42);
   });
 });

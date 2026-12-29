@@ -6761,3 +6761,196 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(o.state.cbs).toHaveLength(2);
   });
 });
+
+// ---- #1044: the page's load waits for no resource row -------------------------------------------------------------------------
+describe('resource rows are written after `load`, in idle time', () => {
+  function page({
+    readyState = 'loading',
+    setTimeout = () => 0,
+    onError,
+  }: {
+    readyState?: string;
+    setTimeout?: () => number;
+    onError?: (error: unknown) => void;
+  } = {}) {
+    const state = { deliver: (..._entries: unknown[]) => {} };
+    class PO {
+      static supportedEntryTypes = ['resource'];
+      constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+        state.deliver = (...entries) => cb({ getEntries: () => entries });
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('PerformanceObserver', PO);
+    const listeners = new Map<string, Array<() => void>>();
+    const idles: Array<() => void> = [];
+    const target = {
+      addEventListener: (t: string, l: () => void) =>
+        listeners.set(t, [...(listeners.get(t) ?? []), l]),
+      removeEventListener: (t: string, l: () => void) =>
+        listeners.set(
+          t,
+          (listeners.get(t) ?? []).filter((x) => x !== l),
+        ),
+    };
+    const win = {
+      ...target,
+      setTimeout,
+      clearTimeout: () => {},
+      requestIdleCallback: (cb: () => void) => idles.push(cb),
+      cancelIdleCallback: () => {},
+    };
+    const doc = { ...fakeDomDocument(), readyState, visibilityState: 'visible', ...target };
+    const fake = fakeGlobal();
+    const fire = (type: string, event?: unknown): void => {
+      for (const l of [...(listeners.get(type) ?? [])]) (l as (e?: unknown) => void)(event);
+    };
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win as never,
+        document: doc as never,
+        controlNonce: 'cn',
+        captureNetwork: true,
+        captureResourceTiming: true,
+        ...(onError !== undefined ? { onError } : {}),
+      }),
+    );
+    const names = (): string[] =>
+      entriesOfType(unbatched(fake.msgs()), 'network')
+        .map((e) => (e.p as unknown as { data: { type: string; url: string } }).data)
+        .filter((r) => r.type === 'before')
+        .map((r) => r.url.split('/').pop() as string);
+    const deliver = (name: string, responseStatus = 200): void =>
+      state.deliver({
+        name: `https://cdn.example.com/${name}`,
+        initiatorType: 'img',
+        startTime: performance.now(),
+        duration: 5,
+        responseEnd: performance.now() + 5,
+        responseStatus,
+      });
+    const idle = (): void => {
+      for (const run of idles.splice(0)) run();
+    };
+    const control = (msg: Record<string, unknown>): void =>
+      sendControl(fake.global, { tok: 'cn', ...msg });
+    return { fake, client, names, deliver, idle, fire, control, doc, listeners };
+  }
+
+  it('posts nothing before `load`, then posts in idle time', () => {
+    const p = page();
+    p.deliver('a.png');
+    p.idle();
+    expect(p.names()).toEqual([]);
+    p.fire('load');
+    p.idle();
+    expect(p.names()).toEqual(['a.png']);
+  });
+
+  type Page = ReturnType<typeof page>;
+  it.each([
+    ['pagehide', (p: Page): void => p.fire('pagehide')],
+    [
+      'the document going hidden',
+      (p: Page): void => {
+        p.doc.visibilityState = 'hidden';
+        p.fire('visibilitychange');
+      },
+    ],
+    ['pause', (p: Page): void => p.control({ command: 'pause' })],
+    ['flush', (p: Page): void => p.control({ command: 'flush' })],
+    [
+      'network capture switched off',
+      (p: Page): void => p.control({ config: { capture: { captureNetwork: false } } }),
+    ],
+    ['stop()', (p: Page): void => void p.client.stop()],
+    ['a report', (p: Page): void => void p.client.logException(new Error('x'))],
+  ] as const)('writes what waits at once on %s', async (_what, trigger) => {
+    const p = page();
+    p.deliver('a.png');
+    p.deliver('hidden-status.png', 0); // held for the failed-load detector: written too
+    expect(p.names()).toEqual([]);
+    trigger(p);
+    await vi.waitFor(() => expect(p.names()).toEqual(['a.png', 'hidden-status.png'])); // a report waits one task
+  });
+
+  it('writes on arrival, and reports it, where the page’s timers throw', () => {
+    const errors: unknown[] = [];
+    const p = page({
+      setTimeout: () => {
+        throw new Error('no timers');
+      },
+      onError: (error) => errors.push(error),
+    });
+    p.deliver('a.png');
+    expect(p.names()).toEqual(['a.png']);
+    expect(errors).toContainEqual(new Error('no timers')); // beside the fake document's own masking probe error
+  });
+
+  it('stamps a late row’s `mono` when it is posted, once for the pair, and `ts` with the resource’s own time', () => {
+    let clock = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const p = page();
+    p.deliver('a.png');
+    clock = 9_000;
+    p.fire('load');
+    p.idle();
+    const rows = entriesOfType(unbatched(p.fake.msgs()), 'network') as unknown as Array<{
+      mono: number;
+      o: number;
+      ts: number;
+    }>;
+    expect(rows.map((r) => r.mono)).toEqual([9_000, 9_000]);
+    expect(rows.map((r) => Math.round(r.ts - r.o))).toEqual([1_000, 1_005]);
+  });
+
+  it('one row for a failed image: `flush` before the element’s own error event adds none after it', async () => {
+    const p = page();
+    p.deliver('missing.png', 404);
+    p.control({ command: 'flush' });
+    expect(p.names()).toEqual(['missing.png']);
+    p.fire('error', { target: { tagName: 'IMG', src: 'https://cdn.example.com/missing.png' } });
+    p.fire('load');
+    p.idle();
+    await new Promise((done) => setTimeout(done, 150));
+    expect(p.names()).toEqual(['missing.png']);
+  });
+
+  it('a resource that arrives while paused is not posted after resume', () => {
+    const p = page();
+    p.control({ command: 'pause' });
+    p.deliver('paused.png');
+    p.control({ command: 'resume' });
+    p.fire('load');
+    p.idle();
+    expect(p.names()).toEqual([]);
+  });
+
+  it('a report crosses after the rows that waited', () => {
+    const p = page();
+    p.deliver('a.png');
+    void p.client.logException(new Error('x'));
+    return vi.waitFor(() => {
+      const after = unbatched(p.fake.msgs()).map((m) => (m.k === 'entry' ? m.t : m.k));
+      expect(after.indexOf('crash')).toBeGreaterThan(after.lastIndexOf('network'));
+    });
+  });
+
+  it('a document that becomes visible, or a switch that stays on, writes nothing early', () => {
+    const p = page();
+    p.deliver('a.png');
+    p.fire('visibilitychange');
+    p.control({ config: { capture: { captureNetwork: true, captureLogs: false } } });
+    p.control({ command: 'resume' });
+    expect(p.names()).toEqual([]);
+  });
+
+  it('stop() takes the visibility listener back', async () => {
+    const p = page();
+    await p.client.stop();
+    expect(p.listeners.get('visibilitychange') ?? []).toEqual([]);
+  });
+});
