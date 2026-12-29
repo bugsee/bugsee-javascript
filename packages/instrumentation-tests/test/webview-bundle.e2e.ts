@@ -349,6 +349,8 @@ const GZIP_BUDGET = 104 * KB; // (2026-12-29, #1044: see above RAW_BUDGET) // (2
 // two-frame helper): full raw 357 to 360 KiB (368,640 B).
 // (2026-12-29, #1044) LOWERED, raw 360 to 288 KiB and gzip 127 to 104 KiB: the injected full script no longer carries system traces, the
 // url trace, system events or HTTP-error detection. 287,804 B raw / 103,629 B gzip measured (7,108 B and 2,867 B of headroom).
+// (2026-12-29, #1001, the batch entry of the replacement latch, on main 23cfb0609) full 287,740 to 290,436 B raw / 104,197 to 105,202 B gzip
+// (+2,696 / +1,005): both limits stay (4,476 B and 1,294 B of headroom).
 const RAW_BUDGET = 288 * KB; // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, built-ins replaced before load: see above RAW_BUDGET) // (2026-12-27, #913: see above) // (2026-12-26, #831, switch-beta policy: measured + ~2 KiB headroom) measured 311,3xx B raw; 306 KiB is 313,344 B // (2026-12-26, #831, after merging #828 part 2 / main aec566050: 311,313 B raw / 107,843 B gzip against 300,697 / 103,497 on main; 305 KiB is 312,320 B) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
@@ -391,7 +393,7 @@ const RAW_BUDGET = 288 * KB; // (2026-12-28, #959 and what follows: see above GZ
 // nothing to hide, and a sub-frame says when its empty list is not that (masking code). 117,681 B on main to 117,986 B (+305 B). No strict cap while the
 // scripts stay minified (owner decision). The gzip budget and the other limits stay.
 // (2026-12-29, #1001, a batch that removes nothing enters only the adds the books keep, where the engine's own members are read: less time
-// while a large page is parsed) sub-frame 118,555 to 121,116 B raw / 43,600 to 44,474 B gzip: frame raw 116 to 121 KiB (123,904 B), gzip 43 to
+// while a large page is parsed) sub-frame 118,593 to 121,260 B raw / 43,614 to 44,576 B gzip: frame raw 116 to 121 KiB (123,904 B), gzip 43 to
 // 45 KiB (46,080 B).
 const FRAME_RAW_BUDGET = 121 * KB; // (2026-12-28, #915: see the entry above RAW_BUDGET) // (2026-12-28, #969: see the entry above) // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, #912: see above RAW_BUDGET) // (2026-12-28, built-ins replaced before load: see above RAW_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (2026-12-27, #904: the unheard marker and probe) frame measured 95,319 B raw on main bd61e9754; 95 KiB is 97,280 B, 1,961 B headroom // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
@@ -405,7 +407,7 @@ const FRAME_GZIP_BUDGET = 45 * KB; // (2026-12-28, #915: see the entry above RAW
 // (2026-12-28, #927: the masking-only sub-frame script, 49,879 B raw / 18,972 B gzip measured on main 6473d33be: about 2 KiB of headroom each)
 // (2026-12-28) RAW 51 to 54 KiB (55,296 B): 51,854 B with #959 and #968 in, #964 adds 823 B (measured) and #973 will add some. It
 // goes down to measured + 2 KiB with the others when candidate 3 is built. Gzip stays at 21 KiB.
-// (2026-12-29, #1001, the same change) 54,576 to 57,137 B raw / 20,687 to 21,604 B gzip: raw 54 to 58 KiB (59,392 B), gzip 21 to 22 KiB (22,528 B).
+// (2026-12-29, #1001, the same change) 54,614 to 57,281 B raw / 20,708 to 21,667 B gzip: raw 54 to 58 KiB (59,392 B), gzip 21 to 22 KiB (22,528 B).
 const FRAME_MASK_RAW_BUDGET = 58 * KB;
 const FRAME_MASK_GZIP_BUDGET = 22 * KB;
 /** Everything the masking-only script is made of. A module that is not here needs a reason to be in every frame (#927). */
