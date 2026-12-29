@@ -61,8 +61,8 @@ import {
 // SECURITY: the bubble carries only NON-PII rect coordinates, so `targetOrigin:'*'` (required cross-origin) is
 // safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every frame
 // element's `contentWindow` is one), or from a window that a frame element of this frame holds (a same-origin child may replace
-// its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed is masked whole. Other
-// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (a frame that is masked until it reports, every frame
+// its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed masks this frame whole unless it says it has nothing to hide (#780).
+// Other windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (a frame that is masked until it reports, every frame
 // under `maskSilentFrames` and a sandboxed one without allow-scripts in every mode, is lifted by ITS OWN page reporting, as a scripted frame must; a page can never mask or unmask another frame).
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
@@ -696,6 +696,8 @@ export function createObscuringComposer(opts: {
    *  (undefined: unreadable): masked whole, whatever it lists. */
   const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
+  /** Children whose last report was literally an empty list, from a script proven to hear and not of an initial `about:blank` (#780). */
+  const saidEmpty = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
@@ -932,12 +934,13 @@ export function createObscuringComposer(opts: {
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
     win != null && win !== self && windowParent(win) === self;
   /** A direct child whose window is still open: if it has no frame element now (not found yet, moved out of sight, an
-   *  `<embed>`), it may still hold secure fields, so this frame is masked WHOLE until it is found or the window closes. */
+   *  `<embed>`), it may still hold secure fields: {@link compose} then masks this frame WHOLE, unless the child says it has none (#780). */
   const isOpenDirectChild = (win: unknown): boolean =>
     isDirectChild(win) && (win as { closed?: unknown }).closed !== true;
 
   /** Compose own areas + every child's (re-mapped by its frame element's CURRENT offset); a removed frame is GC'd.
-   *  A direct child that has no frame element yet is masked WHOLE (fail closed) until it is placed or its window closes.
+   *  A direct child that has no frame element yet and may have something to hide masks this frame WHOLE (fail closed) until it is placed, its window
+   *  closes, or it reports an empty list ({@link saidEmpty}, #780; not while it is stale).
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   let unstamp: (() => void) | undefined;
@@ -975,11 +978,11 @@ export function createObscuringComposer(opts: {
     mapEach(childAreas, (areas, win) => {
       const frame = frameIn(list, win);
       if (frame === undefined) {
-        if (isOpenDirectChild(win)) {
+        if (!isOpenDirectChild(win)) {
+          childAreas.delete(win); // the frame was removed — drop its stale rects
+        } else if (!saidEmpty.has(win as object) || staleWins.has(win as object)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
           wholeFocus ||= areas === COLLAPSED || areas.some((a) => a.focused === true);
-        } else {
-          childAreas.delete(win); // the frame was removed — drop its stale rects
         }
         return;
       }
@@ -1547,8 +1550,16 @@ export function createObscuringComposer(opts: {
       }
       return;
     }
-    if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
+    if (data[BUBBLE_KEY] !== BUBBLE_VERSION) {
       return; // not a current-version Bugsee bubble
+    }
+    if (!ArrayIsArray(data.areas)) {
+      // #780: a list we cannot read is not an empty one, so it ends what an earlier empty one said (only an admitted child is in the set)
+      if (saidEmpty.delete(e.source as object)) {
+        source.invalidate();
+        emit();
+      }
+      return;
     }
     // SECURITY: only a child window of THIS frame is accepted. The cheap test comes first: a DIRECT child (`parent` is readable
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
@@ -1618,7 +1629,7 @@ export function createObscuringComposer(opts: {
     // document than the attachment's (a cross-origin one committed: unreadable, so it carries no stamp we can see; or a new same-origin one),
     // so this report, from the current document's script, must not be dropped (#893)
     attachments.release(e.source);
-    acceptBubble(e.source, data.areas, doc, data.h === 1);
+    acceptBubble(e.source, data.areas, doc, data.h === 1, data.b === 1);
     if (arrived) {
       syncAttachments(); // in the same step: the frame is read from now on
     }
@@ -1629,6 +1640,7 @@ export function createObscuringComposer(opts: {
     areas: readonly unknown[],
     producer: unknown,
     heard = false,
+    blank = false,
   ): void => {
     if (heard) {
       proven.add(win as object);
@@ -1636,6 +1648,13 @@ export function createObscuringComposer(opts: {
       proven.delete(win as object);
     }
     areasDoc.set(win as object, producer); // which document these areas are of: a later teardown must not drop another document's
+    // the RAW list: what `sanitize` drops is not nothing. A blank's report is not the asked-for document's (#921), and without the hearing proof the
+    // frame may be a sandboxed one whose script cannot keep it fresh (#879)
+    if (areas.length === 0 && heard && !blank) {
+      saidEmpty.add(win as object);
+    } else {
+      saidEmpty.delete(win as object);
+    }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
     childAreas.set(
       win,
@@ -1921,7 +1940,7 @@ export function createObscuringComposer(opts: {
           areas.length > 0 && isTransformed(el, r, hosts) ? 'x' : ''
         }`;
       } else if (isOpenDirectChild(win)) {
-        out += ',u'; // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate
+        out += ',u'; // not placed (yet), so perhaps masked whole; a closed window is dropped by the next compose, so it leaves the gate
       }
     });
     return out;
