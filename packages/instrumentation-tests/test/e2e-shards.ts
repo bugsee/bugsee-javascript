@@ -38,6 +38,8 @@ export const SERIAL: Readonly<Record<string, string>> = {
   'test/webview-unheard-top.browser.e2e.ts': 'has to hit a race built from delays of 25 and 60 ms',
   'test/webview-stopped-frame.browser.e2e.ts': 'that nothing more is pushed within a fixed wait',
   'test/webview-paint-trail.browser.e2e.ts': 'what is still masked between two frames of the page',
+  'test/webview-pull-gate.browser.e2e.ts':
+    'has to place two pulls and a move inside one 100 ms window',
   'test/webview-departed-frames.browser.e2e.ts':
     'a navigation has to commit while the old frame is busy, or the race is never tested',
   'test/self-profiling.browser.e2e.ts': 'sample gaps and clock anchors',

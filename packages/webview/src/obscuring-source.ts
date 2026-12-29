@@ -266,6 +266,11 @@ export interface ObscuringSource {
   /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). With
    *  `undelivered`, the last set never reached the other side, so the end of a scroll hold posts it again (#953). */
   invalidate(undelivered?: boolean): void;
+  /** After a pull (#1061), which gave the host what the page shows now, `read` of it from this document. `moved`: that is another set than the
+   *  host was last posted; undefined where the gate has moved on without a post, and is itself asked. Where the host may hold another set
+   *  than the gate, no check may take the page as unchanged, and one is run (a few in a row at most: see {@link CHASE_MAX}). `aside`: the
+   *  last post was not a check's, so the gate is asked too. Answers which. */
+  pulled(read: readonly SecureArea[], moved: boolean | undefined, aside?: boolean): boolean;
   /** Post the set if it is not the one last posted. Arms no sample. */
   refresh(): void;
   /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
@@ -273,6 +278,9 @@ export interface ObscuringSource {
   /** That watch saw a move: post now, then once more a sample later, as for a watched field. */
   moved(): void;
 }
+
+/** How many checks in a row pulls may run (#1061): a page that moves between each post and its pull would otherwise go round for ever. */
+const CHASE_MAX = 5;
 
 /** Build the obscuring source over a document (+ optional window) — read-only, never mutates the app's DOM. */
 export function createObscuringSource(opts: {
@@ -315,6 +323,8 @@ export function createObscuringSource(opts: {
   let sent: SecureArea[] | undefined;
   let unreadable = 0;
   let netted = false; // a whole-frame post stands, for a push path that threw
+  /** Checks run for a pull in a row, since a pull last read what had been posted. */
+  let chased = 0;
   /**
    * A push path that threw may leave native with the rects of a page that has since changed: post the whole frame, once
    * until a collection succeeds again (#907).
@@ -367,6 +377,17 @@ export function createObscuringSource(opts: {
       netted = false;
     } catch (error) {
       fail(error);
+    }
+  };
+  /** Would a check compare with something else than a pull has just read? (`snapshot()` has forgotten `sent` where its own part differs.) */
+  const gateDiffers = (read: readonly SecureArea[]): boolean => {
+    if (lastSig === undefined) {
+      return sent === undefined;
+    }
+    try {
+      return JSONStringify(read) + (opts.signature?.() ?? '') !== lastSig;
+    } catch {
+      return true; // a page's own `toJSON`, or a layout that cannot be read
     }
   };
   const detach: Array<() => void> = [];
@@ -540,6 +561,25 @@ export function createObscuringSource(opts: {
     busy,
     moved,
     refresh,
+    pulled(read: readonly SecureArea[], moved: boolean | undefined, aside?: boolean): boolean {
+      const stale = aside === true && lastSig !== undefined && gateDiffers(read);
+      if (!(stale || (moved ?? gateDiffers(read)))) {
+        chased = 0;
+        return false;
+      }
+      lastSig = undefined; // only ever forgotten, so this can add a post and never takes one away
+      sent = undefined;
+      // the field may go back with nothing to say so. Not for ever: where every pull reads another set, the page is moving
+      if (started && timer === undefined && chased < CHASE_MAX) {
+        chased += 1;
+        try {
+          arm();
+        } catch (error) {
+          onError?.(error); // a page's own `setTimeout`: the pull that brought us here has its answer
+        }
+      }
+      return true;
+    },
     invalidate(undelivered = false): void {
       lastSig = undefined;
       if (undelivered) {

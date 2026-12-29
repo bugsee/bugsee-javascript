@@ -111,6 +111,7 @@
   "test/webview-page-tampering.chromium.browser.e2e.ts": 72.5,
   "test/webview-page-tampering.firefox.browser.e2e.ts": 72.5,
   "test/webview-page-tampering.webkit.browser.e2e.ts": 72.5,
+  "test/webview-pull-gate.browser.e2e.ts": 60.0,
   "test/webview-repeated-secure.browser.e2e.ts": 9.6,
   "test/webview-rewrite.browser.e2e.ts": 19.7,
   "test/webview-sandbox-frames.browser.e2e.ts": 31.1,
