@@ -1,10 +1,11 @@
-// Real SvelteKit 3 + @sveltejs/adapter-cloudflare 9 on REAL workerd (via `wrangler dev`, local mode).
+// Real SvelteKit 3 + @sveltejs/adapter-cloudflare 9 and 10 on REAL workerd (local mode): adapter 9 via
+// `wrangler dev`, adapter 10 (no wrangler config, `cloudflare.config.ts`) via `vite preview`.
 //
-// Adapter 9 hands a handler NO `event.platform`, so @bugsee/sveltekit/edge must reach a request-scoped
+// Both adapters hand a handler NO `event.platform`, so @bugsee/sveltekit/edge must reach a request-scoped
 // `waitUntil` through the built-in `cloudflare:workers` module. Unit tests mock that module; this is a smoke that
 // the REAL combination builds, boots on workerd and works end to end: a thrown endpoint is reported by
 // `handleErrorWithBugsee` (mechanism `http-error`) and its bundle reaches the collector. Scope, honestly: it does
-// NOT prove `waitUntil` (`wrangler dev` keeps a long-lived isolate, and the fixture sets no AsyncLocalStorage, so
+// NOT prove `waitUntil` (both servers keep a long-lived isolate, and the fixture sets no AsyncLocalStorage, so
 // per-request context attributes are not asserted either); the `waitUntil` freeze proof is
 // instrumentation-tests/test/sveltekit-edge-waituntil.e2e.ts (Miniflare `dispatchFetch`). The worker log is
 // only checked for the absence of the SDK's own "no waitUntil" warning, a best-effort signal.
@@ -18,7 +19,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const cfDir = join(appDir, 'cloudflare');
 const bin = (name: string) => join(appDir, 'node_modules', '.bin', name);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -31,7 +31,7 @@ async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boo
   return predicate();
 }
 // An OS-assigned free port. A fixed port let ANY listener on it (a concurrent gate in another worktree, a
-// leaked workerd from an aborted run) answer the readiness probe while OUR `wrangler dev` died with "Address
+// leaked workerd from an aborted run) answer the readiness probe while OUR server died with "Address
 // already in use": the throw then hit a foreign worker whose bundles go to a different collector, i.e.
 // "no bundle reached the collector".
 function freePort(): Promise<number> {
@@ -44,7 +44,7 @@ function freePort(): Promise<number> {
     });
   });
 }
-// `state` makes readiness mean "OUR worker is up": a wrangler that exited (e.g. lost a port race) fails fast
+// `state` makes readiness mean "OUR worker is up": a server that exited (e.g. lost a port race) fails fast
 // instead of letting a foreign listener satisfy the probe.
 async function probeUntilUp(
   url: string,
@@ -65,7 +65,37 @@ async function probeUntilUp(
   return false;
 }
 
-describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (workerd)', () => {
+const adapters = [
+  {
+    adapter: 9,
+    dir: 'cloudflare9',
+    command: 'wrangler',
+    args: (port: string) => [
+      'dev',
+      '--config',
+      '.svelte-kit/cloudflare/worker/wrangler.json',
+      '--port',
+      port,
+      '--ip',
+      '127.0.0.1', // the address freePort checked and `base` targets
+      '--inspector-port',
+      '0',
+    ],
+    ready: (port: string) => new RegExp(`Ready on http://[^\\s]*:${port}\\b`),
+  },
+  {
+    adapter: 10,
+    dir: 'cloudflare',
+    command: 'vite',
+    args: (port: string) => ['preview', '--port', port, '--strictPort', '--host', '127.0.0.1'],
+    ready: (port: string) => new RegExp(`http://127\\.0\\.0\\.1:${port}\\b`),
+  },
+];
+
+describe.each(
+  adapters,
+)('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare $adapter (workerd)', (target) => {
+  const cfDir = join(appDir, target.dir);
   let collector: MockCollector;
   let worker: ChildProcess;
   let workerLog = '';
@@ -89,19 +119,9 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
     worker = spawn(
-      bin('wrangler'),
-      [
-        'dev',
-        '--config',
-        '.svelte-kit/cloudflare/worker/wrangler.json',
-        '--port',
-        String(port),
-        '--ip',
-        '127.0.0.1', // the address freePort checked and `base` targets
-        '--inspector-port',
-        '0',
-      ],
-      // detached: wrangler spawns workerd as a child, so the whole group is killed (SIGKILL of wrangler alone
+      bin(target.command),
+      target.args(String(port)),
+      // detached: the server spawns workerd as a child, so the whole group is killed (SIGKILL of the server alone
       // leaks workerd, which keeps the port).
       { cwd: cfDir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
     );
@@ -115,8 +135,8 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     worker.once('error', (e) => {
       exited = `spawn error: ${String(e)}`;
     });
-    // Ready = OUR wrangler announced OUR port AND is still alive; a foreign listener cannot satisfy that.
-    const ready = () => new RegExp(`Ready on http://[^\\s]*:${port}\\b`).test(workerLog);
+    // Ready = OUR server announced OUR port AND is still alive; a foreign listener cannot satisfy that.
+    const ready = () => target.ready(String(port)).test(workerLog);
     worker.stdout?.on('data', onData);
     worker.stderr?.on('data', onData);
     if (
@@ -124,7 +144,9 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
         exited !== undefined ? 'dead' : ready() ? 'ready' : 'pending',
       ))
     )
-      throw new Error(`wrangler dev did not come up (${exited ?? 'timed out'}):\n${workerLog}`);
+      throw new Error(
+        `${target.command} did not come up (${exited ?? 'timed out'}):\n${workerLog}`,
+      );
   });
 
   afterAll(async () => {
@@ -138,7 +160,7 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     await collector?.close();
   });
 
-  it('captures a thrown endpoint on real adapter-cloudflare 9 + workerd and uploads its bundle', async () => {
+  it('captures a thrown endpoint on real adapter-cloudflare + workerd and uploads its bundle', async () => {
     const res = await fetch(`${base}/api/boom`);
     expect(res.status).toBe(500);
 
