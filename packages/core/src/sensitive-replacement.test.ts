@@ -1353,6 +1353,39 @@ describe('replacements already returned survive the cap for the window (#803 ite
       expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
     });
 
+    it('the oldest is taken without walking the books from their head again (#1001): one walk each per call, however many are pushed out', () => {
+      const parents = Array.from({ length: 3000 }, () => div());
+      const walks = [vi.spyOn(Map.prototype, 'entries'), vi.spyOn(Map.prototype, 'keys')];
+      try {
+        latchSensitiveReplacements(parents.map((p) => addition(p, div())));
+        expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024); // thousands pushed out of both
+        for (const walk of walks) {
+          // (of the two full books alone: other maps are walked once a call)
+          const full = walk.mock.contexts.filter(
+            (map) => (map as Map<unknown, unknown>).size >= 1024,
+          );
+          expect(full).toHaveLength(1);
+        }
+      } finally {
+        for (const walk of walks) walk.mockRestore();
+      }
+    });
+
+    it('after the window has emptied the books, the next overflow still pushes out the oldest first', () => {
+      overflow();
+      advance(2000);
+      const parent = div();
+      const first = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, first)]);
+      for (let i = 0; i < 16; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(68))]);
+      }
+      // 1 + 1088 adds: 64 kept, 1024 evicted, and the one pushed out of those is `first`, traced under its parent
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 1);
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(under(div(), parent)))).toBe(true);
+    });
+
     it('traces and evicted adds, out of order or not, are all let go by the timer sweep', () => {
       vi.useFakeTimers();
       try {
@@ -3089,6 +3122,35 @@ describe('open shadow roots (#803 item 4)', () => {
       addition(parent, div(host(next))),
     ]);
     expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  // (two cases a form that read the added nodes later got wrong, #1001: what is decided, is decided when a node is added)
+  it('what was noted before the swap cannot use up the shadow budget ahead of it', () => {
+    const parent = div();
+    // empties far past their bound, 70,000 elements below them: the books would hold the newest 64
+    const rows = Array.from({ length: 100 }, () =>
+      div(...Array.from({ length: 700 }, () => div())),
+    );
+    latchSensitiveReplacements(rows.map((row) => addition(div(), row)));
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(host(secret()))),
+      addition(parent, div(host(next))),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('nodes given a shadow root since they were added cannot push out a field a second loss needs', () => {
+    const rows = [div(), div()];
+    const [first, second] = [input({ type: 'text' }), input({ type: 'text' })];
+    latchSensitiveReplacements([addition(rows[0], first), addition(rows[1], second)]);
+    const icons = Array.from({ length: 300 }, () => div());
+    latchSensitiveReplacements(icons.map((icon) => addition(div(), icon)));
+    for (const icon of icons) Object.assign(icon, { shadowRoot: host().shadowRoot });
+    latchSensitiveReplacements([removal(rows[0], secret())]);
+    advance(200);
+    latchSensitiveReplacements([removal(rows[1], secret())]);
+    expect([first, second].map((f) => isLatchedSensitiveInput(f))).toEqual([true, true]);
   });
 
   it('openShadowRootsIn has a budget of its own: a call whose matching spent the latch budget does not starve it', () => {
