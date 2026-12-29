@@ -17,8 +17,8 @@ import { ArrayIsArray, ObjectHasOwn } from '@bugsee/util';
 // control value is on. Masking is not among the switches and cannot be added to them: `secure` and `snapshot()` have no entry.
 //
 // "Off" STOPS a provider (its interceptor loses its last subscriber and restores the runtime hook it patched, unless a page library wrapped over it since: then its wrapper stays, inert) rather than filtering
-// what it records; "on" starts it again with the options it was launched with. Two sources are FILTERED instead: breadcrumbs (checked
-// per call by the client's gate) and system events (`gateSource` in drop mode: re-activating that source would announce
+// what it records; "on" starts it again with the options it was launched with. The application's own breadcrumbs are
+// FILTERED instead (checked per call by the client's gate; the WebView's `ui.*` source is stopped), and so are system events (`gateSource` in drop mode: re-activating that source would announce
 // `process_started` again).
 //
 // A switch notification is delivered synchronously, and a notification that arrives from INSIDE a provider's own start or stop is not
