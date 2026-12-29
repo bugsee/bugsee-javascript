@@ -17,7 +17,7 @@
     "@bugsee/vite-plugin": "workspace:*"
   },
   "devDependencies": {
-    "@sveltejs/adapter-cloudflare": "9.0.1",
+    "@sveltejs/adapter-cloudflare": "10.1.0",
     "@sveltejs/adapter-node": "^6.0.7",
     "@sveltejs/kit": "^3.7.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
