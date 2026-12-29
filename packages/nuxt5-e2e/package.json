@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "nuxt": "5.0.0-alpha.0",
-    "nitro": "3.0.261221-rc",
+    "nitro": "3.0.26122300",
     "vitest": "^4.1.12"
   }
 }
