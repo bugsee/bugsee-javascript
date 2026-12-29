@@ -326,7 +326,7 @@ describe('maskSilentFrames (#856)', () => {
     expect(on.pushed.length).toBeGreaterThan(0);
   });
 
-  it('a silent <embed> (no window to report from) is always masked whole, in the document and in a shadow root, and its move is re-posted', () => {
+  it('a silent <embed> (no report can be tied to it) is always masked whole, in the document and in a shadow root, and its move is re-posted', () => {
     const e1 = document.body.appendChild(document.createElement('embed'));
     box(e1);
     const root = document.body
