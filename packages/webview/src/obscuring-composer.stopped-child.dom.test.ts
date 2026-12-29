@@ -170,7 +170,15 @@ describe('a frame whose own script is stopped, the parent able to read it (#1000
     await settle(); // past the 500 ms after which a narrower set would be told
     expect(published.length).toBeGreaterThan(from);
     for (const areas of published.slice(from)) {
-      expect(areas.some((a) => a.top <= reported.top && a.bottom >= reported.bottom && a.left <= reported.left && a.right >= reported.right)).toBe(true);
+      expect(
+        areas.some(
+          (a) =>
+            a.top <= reported.top &&
+            a.bottom >= reported.bottom &&
+            a.left <= reported.left &&
+            a.right >= reported.right,
+        ),
+      ).toBe(true);
     }
     expect(last().some((a) => a.top === reported.top + 90)).toBe(true);
   });
