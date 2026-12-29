@@ -291,7 +291,7 @@ describe('what a stop posts (#1000)', () => {
 // reports to it.
 describe('a takeover of a document that holds frames it cannot read (#1000)', () => {
   /** A frame of another origin inside `into`, 100px down, which reported one field to the script of `into`. */
-  const nested = async (into: Document | ShadowRoot, win: Window) => {
+  const nested = async (into: Document | ShadowRoot, win: Window, at = 100) => {
     const frame = (into.ownerDocument ?? (into as Document)).createElement('iframe');
     const source = {
       parent: win,
@@ -304,7 +304,8 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     Object.defineProperty(frame, 'contentDocument', { get: () => null });
     Object.defineProperty(frame, 'offsetWidth', { value: 100 });
     Object.defineProperty(frame, 'offsetHeight', { value: 100 });
-    frame.getBoundingClientRect = () => ({ top: 100, left: 0, bottom: 200, right: 100 }) as DOMRect;
+    frame.getBoundingClientRect = () =>
+      ({ top: at, left: 0, bottom: at + 100, right: 100 }) as DOMRect;
     frame.style.border = '0';
     ((into as Document).body ?? into).appendChild(frame);
     const report = () => {
@@ -388,6 +389,61 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     await settle();
     expect(last()).not.toContainEqual(expect.objectContaining(box));
     expect(last()).toContainEqual(expect.objectContaining(one));
+  });
+
+  // Each push must hold the whole picture: one made while the new reader is still marking the frames would leave the rest bare, where
+  // a farewell otherwise masks all of the frame.
+  it.each([
+    'two it cannot read',
+    'one it cannot read beside one it can',
+    'one in a shadow root and one outside',
+  ])('%s: no push after the stop leaves a nested field bare', async (where) => {
+    const { inner, script, published } = page();
+    const win = inner.defaultView as Window;
+    const root =
+      where === 'one in a shadow root and one outside'
+        ? inner.body.appendChild(inner.createElement('div')).attachShadow({ mode: 'open' })
+        : inner;
+    const children = [await nested(root, win)];
+    if (where === 'one it cannot read beside one it can') {
+      const readable = inner.body.appendChild(inner.createElement('iframe'));
+      readable.getBoundingClientRect = () =>
+        ({ top: 200, left: 0, bottom: 300, right: 100 }) as DOMRect;
+      Object.defineProperty(readable, 'offsetWidth', { value: 100 });
+      Object.defineProperty(readable, 'offsetHeight', { value: 100 });
+      password(readable.contentDocument as Document, 10);
+    } else {
+      children.push(await nested(inner, win, 200));
+    }
+    const { own } = script();
+    await settle();
+    for (const child of children) child.report();
+    await settle();
+    const from = published.length;
+    own.stop();
+    await settle();
+    const after = published.slice(from);
+    expect(after.length).toBeGreaterThan(0);
+    for (const areas of after) {
+      expect(covered(areas)).toBe(true);
+      // the second field, some 100px under the first: the other nested frame's, or the readable frame's own
+      expect(areas.some((a) => a.top <= 265 && a.bottom >= 265)).toBe(true);
+    }
+  });
+
+  it('CONTROL: a document whose script only went deaf (rewritten: the stamp stays) is read as before', async () => {
+    const { inner, script, last } = page();
+    const child = await nested(inner, inner.defaultView as Window);
+    const { mute } = script();
+    await settle();
+    child.report();
+    await settle();
+    mute();
+    (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')] = () =>
+      false;
+    document.body.appendChild(document.createElement('div'));
+    await settle();
+    expect(last()).not.toContainEqual(expect.objectContaining(box));
   });
 });
 

@@ -1296,8 +1296,11 @@ export function createObscuringComposer(opts: {
   };
 
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
+  /** A takeover reader publishes nothing until `start()` has attached and marked everything: a push made part way would leave bare
+   *  what the areas it replaces covered. */
+  let marking = false;
   const emit = (): void => {
-    if (stopped) {
+    if (stopped || marking) {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     if (signal?.skip() === true) {
@@ -1691,7 +1694,10 @@ export function createObscuringComposer(opts: {
           isTopFrame: false,
           shadow: tracker,
           selfWindow: win,
-          ...(opts.takeover === true || scriptedDocs.get(win as object) === doc
+          // a script reported from this document and its stamp is gone: it was stopped (one that only went deaf keeps it)
+          ...(opts.takeover === true ||
+          (scriptedDocs.get(win as object) === doc &&
+            (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] === undefined)
             ? { takeover: true }
             : {}),
           ...(opts.mutationObserver !== undefined
@@ -2040,6 +2046,7 @@ export function createObscuringComposer(opts: {
       signal?.clear();
     },
     start(): void {
+      marking = opts.takeover === true;
       emptySentAt = undefined;
       framesDirty = true; // what a frame holds is unknown until the next lookup
       lastFocused = '';
@@ -2251,6 +2258,7 @@ export function createObscuringComposer(opts: {
         coverLoaded(document as unknown as QueryRoot);
       }
       rootsAreLate = true;
+      marking = false;
       holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
