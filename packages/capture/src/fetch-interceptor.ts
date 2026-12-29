@@ -415,7 +415,8 @@ class FetchInterceptor
         | undefined;
       // Released while a page library wrapped over us (see OwnedHook): nothing is prepared or decorated, and the call goes through the
       // pass-through below (the call site the activation probe registered as the SDK's own frame).
-      if (!this.inert) {
+      // A probe takes this path too, inert or not: one taken later may run after the source was switched off (#922).
+      if (!this.inert || this.#probing) {
         try {
           const reqHeaders = requestHeaders(input, init);
           const url = resolveUrl(input);
