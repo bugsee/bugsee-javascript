@@ -1455,20 +1455,29 @@ function launchCore(
   // gesture breadcrumb. Both native receivers now drop the old semantic `input` records, so without this
   // the signal is simply lost. It rides the existing `breadcrumbs` stream — no wire change — and goes
   // through `client.addBreadcrumb`, so the host's `breadcrumbFilter` (slice 5 redaction) runs over it.
-  const uiBreadcrumbSource = getOrCreateInterceptor(
-    'webview-ui-breadcrumbs',
-    () => createUiBreadcrumbSource({ target: domDocument }),
-    carrier,
-  );
-  client.addCaptureProvider(
-    createUiBreadcrumbProvider(
-      uiBreadcrumbSource,
-      (crumb) => {
-        client.addBreadcrumb(crumb);
-      },
-      blackout,
-    ),
-  );
+  // Only while breadcrumbs are on: the sink drops every crumb otherwise, and the listeners would build them for nothing. A source
+  // the launch turned off is never turned on by control, so it gets no provider at all.
+  if (resolved.isEnabled(BugseeOption.CaptureBreadcrumbs)) {
+    const uiBreadcrumbSource = getOrCreateInterceptor(
+      'webview-ui-breadcrumbs',
+      () => createUiBreadcrumbSource({ target: domDocument }),
+      carrier,
+    );
+    client.addCaptureProvider(
+      gateCaptureProvider(
+        createUiBreadcrumbProvider(
+          uiBreadcrumbSource,
+          (crumb) => {
+            client.addBreadcrumb(crumb);
+          },
+          blackout,
+        ),
+        switches,
+        'captureBreadcrumbs',
+        options.onError,
+      ),
+    );
+  }
 
   // Detection: window `error` → unhandled error, `unhandledrejection` → error, on the WebView window. The report path
   // (triggerPipeline above) ALWAYS streams the incident as a `crash` entry; whether it ALSO opens a native bug

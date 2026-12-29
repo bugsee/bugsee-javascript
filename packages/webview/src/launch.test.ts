@@ -6196,6 +6196,7 @@ describe('runtime capture control (control.config.capture)', () => {
     return {
       fake,
       win,
+      doc,
       client,
       errors,
       sched,
@@ -6291,6 +6292,42 @@ describe('runtime capture control (control.config.capture)', () => {
     const back = s.burst();
     expect(back.log).toBeGreaterThan(0);
     expect(back.crash).toBe(0);
+  });
+
+  describe('the ui.* source listens only while breadcrumbs are on', () => {
+    // `submit` is heard by the ui.* source alone
+    it('attaches no listener when the launch turns breadcrumbs off, whatever control says', () => {
+      const s = session({ captureBreadcrumbs: false });
+      expect(s.doc.count('submit')).toBe(0);
+      s.capture({ captureBreadcrumbs: true });
+      expect(s.doc.count('submit')).toBe(0);
+    });
+
+    it('detaches when control switches breadcrumbs off and attaches again when it switches them on', () => {
+      const s = session();
+      expect(s.doc.count('submit')).toBe(1);
+      s.capture({ captureBreadcrumbs: false });
+      expect(s.doc.count('submit')).toBe(0);
+      s.capture({ captureBreadcrumbs: true });
+      expect(s.doc.count('submit')).toBe(1);
+      const before = s.count('breadcrumbs');
+      s.doc.emit('submit', {
+        target: {
+          tagName: 'FORM',
+          getAttribute: () => null,
+          closest: () => null,
+          matches: () => false,
+        },
+      });
+      expect(s.count('breadcrumbs')).toBe(before + 1);
+      expect(s.errors).toEqual([]);
+    });
+
+    it('detaches on stop', async () => {
+      const s = session();
+      await s.client.stop();
+      expect(s.doc.count('submit')).toBe(0);
+    });
   });
 
   it('AND with the launch value: a source launched OFF is never turned on by control', () => {
