@@ -29,6 +29,11 @@ const LIBRARIES: Array<[string, () => string]> = [
     'zone.js',
     () => readFileSync(join(require.resolve('zone.js'), '../../bundles/zone.umd.js'), 'utf8'),
   ],
+  // the build production pages carry: there a replaced `Function.prototype.toString` goes by another name
+  [
+    'zone.js, minified',
+    () => readFileSync(join(require.resolve('zone.js'), '../../bundles/zone.umd.min.js'), 'utf8'),
+  ],
   ['Prototype.js', () => library('prototype-js-core/prototype.js')],
   [
     'ShadyDOM',

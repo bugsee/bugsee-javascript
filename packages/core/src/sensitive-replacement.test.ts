@@ -3485,3 +3485,100 @@ describe('lists are read by index and platform length, not by their iterator', (
     }
   });
 });
+
+// The books' bounds and order, seen from outside: what a later removal and fill are matched against.
+describe('what the books keep as adds arrive and are pushed out', () => {
+  const many = (n: number) => empties(n);
+  const fill = (wrapper: Fake): Fake => {
+    const next = input({ type: 'text' });
+    wrapper.inner.push(next);
+    latchSensitiveReplacements([addition(wrapper, next)]);
+    return next;
+  };
+
+  it('a node the books hold that arrives again takes its new parent and the new time', () => {
+    const [first, second] = [div(), div()];
+    const moved = input({ type: 'text' });
+    latchSensitiveReplacements([addition(first, moved)]);
+    latchSensitiveReplacements([removal(first, moved)]);
+    advance(600);
+    latchSensitiveReplacements([addition(second, moved)]);
+    advance(600); // past the first time's window, within the new one
+    latchSensitiveReplacements([removal(second, secret())]);
+    expect(isLatchedSensitiveInput(moved)).toBe(true);
+  });
+
+  it('an empty that has an input by the time it would be pushed out is kept as one that has', () => {
+    const [parent, other] = [div(), div()];
+    const late = div();
+    latchSensitiveReplacements([addition(parent, late)]);
+    const field = input({ type: 'text' });
+    late.inner.push(field); // filled with nothing reporting it
+    latchSensitiveReplacements([addition(other, ...many(1200))]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+  });
+
+  it('a parent already traced takes the newer time', () => {
+    const parent = div();
+    latchSensitiveReplacements([addition(parent, ...many(1100))]);
+    advance(600);
+    latchSensitiveReplacements([addition(parent, ...many(1100))]);
+    advance(600);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(fill(div()))).toBe(false); // elsewhere
+    const under = div();
+    (under as unknown as { parentNode: unknown }).parentNode = parent;
+    expect(isLatchedSensitiveInput(fill(under))).toBe(true);
+  });
+
+  it("a page's query calling in during the trim finds what was pushed out before it", () => {
+    const [parent, elsewhere] = [div(), div()];
+    const wrapper = div();
+    const meddler = div();
+    latchSensitiveReplacements([addition(parent, wrapper)]); // the oldest
+    latchSensitiveReplacements([addition(elsewhere, meddler, ...many(62))]);
+    let atOnce: boolean | undefined;
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([removal(parent, secret())]);
+      atOnce = isLatchedSensitiveInput(fill(wrapper)); // at once, not one call later
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, ...many(2))]); // pushes out the wrapper, then asks the next
+    expect(atOnce).toBe(true);
+  });
+
+  it("a page's query that adds during the trim sees the counts as they stand before the one asked has left", () => {
+    const [first, second, elsewhere] = [div(), div(), div()];
+    const [meddler, next] = [div(), div()];
+    latchSensitiveReplacements([addition(first, meddler)]);
+    latchSensitiveReplacements([addition(second, next)]);
+    latchSensitiveReplacements([addition(elsewhere, ...many(62))]);
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([addition(elsewhere, div())]);
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, div())]);
+    // `next` has left the books by now, so a fill that nothing reports is not asked about again
+    const field = input({ type: 'text' });
+    next.inner.push(field);
+    latchSensitiveReplacements([removal(second, secret())]);
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+
+  it("a page's query asked next in the trim finds the pushed out within their bound", () => {
+    const elsewhere = div();
+    const next = div();
+    latchSensitiveReplacements([addition(elsewhere, ...many(1200))]); // the pushed out are full, their trace is there
+    latchSensitiveReplacements([addition(elsewhere, div(), next, ...many(62))]);
+    let held: number | undefined;
+    next.querySelector = (() => {
+      held ??= rememberedReplacementCount();
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, div(), div())]); // one leaves, then `next` is asked
+    expect(held).toBe(65 + 1024 + 1);
+  });
+});
