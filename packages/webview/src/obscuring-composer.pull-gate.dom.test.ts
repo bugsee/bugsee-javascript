@@ -21,7 +21,9 @@ afterEach(() => {
 const box = (top: number) => ({ top, left: 2, bottom: top + 10, right: 40 }) as DOMRect;
 
 /** A top composer over a document with one password field and one frame element; nothing watches them, a ResizeObserver fires a check. */
-function page(over: { pullsEachPost?: boolean } = {}) {
+function page(
+  over: { pullsEachPost?: boolean; onError?: (e: unknown) => void; signal?: unknown } = {},
+) {
   const doc = document.implementation.createHTMLDocument('x');
   const field = doc.createElement('input');
   field.type = 'password';
@@ -41,12 +43,14 @@ function page(over: { pullsEachPost?: boolean } = {}) {
     disconnect() {}
   }
   const messages: Array<(e: unknown) => void> = [];
+  const resizes: Array<(e: unknown) => void> = [];
   const win = {
     parent: {},
     scrollX: 0,
     scrollY: 0,
     addEventListener: (t: string, l: (e: unknown) => void) => {
       if (t === 'message') messages.push(l);
+      if (t === 'resize') resizes.push(l);
     },
     removeEventListener: () => {},
   };
@@ -58,6 +62,8 @@ function page(over: { pullsEachPost?: boolean } = {}) {
     window: win as never,
     isTopFrame: true,
     resizeObserver: RO as never,
+    ...(over.onError ? { onError: over.onError } : {}),
+    ...(over.signal ? { signal: over.signal as never } : {}),
     onCompose: (areas) => {
       posts.push(areas as Array<{ top: number }>);
       if (over.pullsEachPost) {
@@ -75,6 +81,9 @@ function page(over: { pullsEachPost?: boolean } = {}) {
     doc,
     posts,
     pulls: () => pulls,
+    resize: () => {
+      for (const l of resizes) l({ type: 'resize' });
+    },
     tick: (ms = 150) => vi.advanceTimersByTimeAsync(ms),
     check: async () => {
       resized();
@@ -86,12 +95,12 @@ function page(over: { pullsEachPost?: boolean } = {}) {
     frame: (to: number) => {
       frameTop = to;
     },
-    report: () => {
+    report: (areas: unknown[] = [{ type: 'text', top: 1, left: 1, bottom: 5, right: 5 }]) => {
       for (const l of messages) {
         l({
           data: {
             __bugsee_secure_bubble: 1,
-            areas: [{ type: 'text', top: 1, left: 1, bottom: 5, right: 5 }],
+            areas,
             n: 'a',
             q: 1,
             h: 1,
@@ -199,6 +208,173 @@ describe('a pull that read something else than was last posted', () => {
     expect(p.posts).toHaveLength(2);
   });
 
+  it('goes by what native was given: a frame with nothing to hide that moves starts no round', async () => {
+    const p = page({ pullsEachPost: true });
+    p.report([]);
+    await p.check();
+    await p.tick(2000);
+    const before = p.posts.length;
+    let at = 100;
+    for (let i = 0; i < 20; i += 1) {
+      at += 1;
+      p.frame(at);
+      p.c.snapshot();
+      await p.tick(100);
+    }
+    expect(p.posts.length).toBe(before);
+  });
+
+  it('stops after a few checks where every pull reads another set', async () => {
+    const p = page();
+    await p.check();
+    await p.check();
+    const before = p.posts.length;
+    let at = 10;
+    for (let i = 0; i < 40; i += 1) {
+      at += 1;
+      p.field(at); // moved since the last post, and nothing says so
+      p.c.snapshot();
+      await p.tick(150);
+    }
+    expect(p.posts.length - before).toBe(5);
+    p.c.snapshot(); // the page rests: a check posts it, and the pull of that reads the same
+    await p.check();
+    p.c.snapshot();
+    const rest = p.posts.length;
+    p.field(at + 50);
+    p.c.snapshot();
+    p.field(at);
+    await p.tick(); // and checks are run again
+    expect(p.posts.length).toBe(rest + 1);
+  });
+
+  it('counts the checks it runs, not the pulls', async () => {
+    const p = page();
+    await p.check();
+    await p.check();
+    p.field(50);
+    for (let i = 0; i < 9; i += 1) p.c.snapshot(); // one check covers them all
+    await p.tick();
+    const before = p.posts.length;
+    p.field(70);
+    p.c.snapshot();
+    p.field(50);
+    await p.tick();
+    expect(p.posts.length).toBe(before + 1);
+    expect(tops(p.posts.at(-1))).toEqual([50]);
+  });
+
+  it('still answers the pull where the page breaks its timers', async () => {
+    const errors: unknown[] = [];
+    const p = page({ onError: (e) => errors.push(e) });
+    await p.check();
+    await p.check();
+    p.field(50);
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = (() => {
+      throw new Error('page');
+    }) as never;
+    let answered: unknown;
+    try {
+      answered = p.c.snapshot();
+    } finally {
+      globalThis.setTimeout = real;
+    }
+    expect(answered).toMatchObject([{ top: 50 }]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it.each([
+    'a check',
+    'a resize',
+  ])('runs nothing where the pull answers the change a withheld post of %s left unsaid', async (by) => {
+    let out = false;
+    const signal = { skip: () => out, sent: () => {}, pulled: () => {}, clear: () => {} };
+    const p = page({ signal });
+    await p.check();
+    await p.check();
+    out = true;
+    p.field(50);
+    if (by === 'a check') await p.check();
+    else p.resize();
+    await p.tick(1000);
+    out = false;
+    const before = p.posts.length;
+    p.c.snapshot(); // native has it now
+    p.c.snapshot(); // and again: still the same
+    await p.tick(1000);
+    expect(p.posts.length).toBe(before);
+    p.field(70);
+    p.c.snapshot();
+    p.field(50);
+    await p.tick(); // and from here the pull's set is the one compared with
+    expect(tops(p.posts.at(-1))).toEqual([50]);
+  });
+
+  it.each([
+    'a post',
+    'a pull',
+  ])('is done with a withheld post after %s: a frame with nothing to hide moving then starts nothing', async (by) => {
+    let out = false;
+    const signal = { skip: () => out, sent: () => {}, pulled: () => {}, clear: () => {} };
+    const p = page({ signal });
+    p.report([]);
+    await p.check();
+    await p.check();
+    out = true;
+    p.field(50);
+    await p.check();
+    out = false;
+    if (by === 'a post') {
+      p.field(60);
+      await p.check();
+    } else {
+      p.c.snapshot();
+      p.c.snapshot(); // the same set again
+    }
+    await p.tick(1000);
+    const before = p.posts.length;
+    p.frame(130); // moves, and hides nothing
+    p.c.snapshot();
+    await p.tick(1000);
+    expect(p.posts.length).toBe(before);
+  });
+
+  it('counts a post the signal withheld from a resize too', async () => {
+    let out = false;
+    const signal = { skip: () => out, sent: () => {}, pulled: () => {}, clear: () => {} };
+    const p = page({ signal });
+    p.field(50);
+    p.resize();
+    out = true;
+    p.field(10);
+    p.resize(); // the gate takes 10, nothing is posted
+    await p.tick(1000);
+    out = false;
+    p.field(50);
+    p.c.snapshot(); // native holds 50
+    p.field(10);
+    await p.tick();
+    expect(tops(p.posts.at(-1))).toEqual([10]);
+  });
+
+  it('counts a post the signal withheld: what was posted before is not what a check compares with', async () => {
+    let out = false;
+    const signal = { skip: () => out, sent: () => {}, pulled: () => {}, clear: () => {} };
+    const p = page({ signal });
+    p.field(50);
+    await p.check(); // posted at 50
+    out = true;
+    p.field(10);
+    await p.check(); // the gate takes 10, nothing is posted
+    out = false;
+    p.field(50);
+    p.c.snapshot(); // native holds 50
+    p.field(10);
+    await p.tick();
+    expect(tops(p.posts.at(-1))).toEqual([10]);
+  });
+
   it('comes to rest where the host pulls on every post', async () => {
     const p = page({ pullsEachPost: true });
     await p.check();
@@ -213,85 +389,50 @@ describe('a pull that read something else than was last posted', () => {
 });
 
 describe('the change gate, told of a pull (source)', () => {
-  async function source(signature?: () => string) {
+  it('answers whether the host may hold another set than the gate', () => {
     const doc = document.implementation.createHTMLDocument('x');
     const field = doc.createElement('input');
     field.type = 'password';
-    let top = 10;
-    field.getBoundingClientRect = () => box(top);
+    field.getBoundingClientRect = () => box(10);
     doc.body.appendChild(field);
-    const posts: unknown[] = [];
-    const s = createObscuringSource({
-      document: doc as never,
-      onChange: (areas) => posts.push(areas),
-      ...(signature ? { signature } : {}),
-    });
-    made.push(s);
-    s.start();
-    await vi.advanceTimersByTimeAsync(1000); // whatever its start had pending has run
-    s.refresh(); // the gate now holds this set
-    return {
-      s,
-      posts,
-      move: (to: number) => {
-        top = to;
+    const source = createObscuringSource({ document: doc as never, onChange: () => {} });
+    made.push(source);
+    source.start(); // an unconditional post: only the own areas are known of it
+    const read = source.snapshot();
+    expect(source.pulled(read, true)).toBe(true);
+    expect(source.pulled(read, false)).toBe(false);
+    source.refresh(); // the gate has a value
+    expect(source.pulled(source.snapshot(), undefined)).toBe(false);
+    source.invalidate();
+    source.pulled(source.snapshot(), undefined);
+    expect(source.pulled(read, undefined)).toBe(false);
+    source.pulled(source.snapshot(), true); // forgets
+    expect(source.pulled(source.snapshot(), undefined)).toBe(true);
+    source.refresh();
+    Object.defineProperty(Array.prototype, 'toJSON', {
+      configurable: true,
+      value: () => {
+        throw new Error('page');
       },
-    };
-  }
-  const posted = (t: Awaited<ReturnType<typeof source>>) => t.posts.length;
-
-  it('posts at the next check after a pull that read another set, also without a signature', async () => {
-    const t = await source();
-    t.move(50);
-    const read = t.s.snapshot();
-    t.move(10);
-    const before = posted(t);
-    t.s.pulled(read, false);
-    await vi.advanceTimersByTimeAsync(150);
-    expect(posted(t)).toBe(before + 1);
-  });
-
-  it('goes by its own comparison value, not by what the caller says, while it has one', async () => {
-    const t = await source();
-    const before = posted(t);
-    t.s.pulled(t.s.snapshot(), true);
-    await vi.advanceTimersByTimeAsync(150);
-    expect(posted(t)).toBe(before);
-  });
-
-  it('runs no check of its own on a layout that cannot be read, so nothing repeats', async () => {
-    let n = 0;
-    const t = await source(() => `!${n++}`);
-    const before = posted(t);
-    const timers = vi.getTimerCount();
-    t.s.pulled(t.s.snapshot(), false);
-    expect(vi.getTimerCount()).toBe(timers); // no check of its own
-    t.s.refresh();
-    expect(posted(t)).toBe(before + 1);
-  });
-
-  it('forgets the comparison value, and does not throw, where reading the layout throws', async () => {
-    let broken = false;
-    const t = await source(() => {
-      if (broken) throw new Error('page');
-      return '';
     });
-    const before = posted(t);
-    broken = true;
-    const timers = vi.getTimerCount();
-    expect(() => t.s.pulled(t.s.snapshot(), false)).not.toThrow();
-    expect(vi.getTimerCount()).toBe(timers); // no check of its own
-    broken = false;
-    t.s.refresh();
-    expect(posted(t)).toBe(before + 1);
+    try {
+      expect(source.pulled(read, undefined)).toBe(true);
+    } finally {
+      delete (Array.prototype as { toJSON?: unknown }).toJSON;
+    }
   });
 
-  it('runs no check once stopped', async () => {
-    const t = await source();
-    t.s.stop();
-    t.move(50);
+  it('runs no check once stopped, or before it started', () => {
+    const source = createObscuringSource({
+      document: document.implementation.createHTMLDocument('x') as never,
+      onChange: () => {},
+    });
+    source.pulled([], true);
+    expect(vi.getTimerCount()).toBe(0);
+    source.start();
+    source.stop();
     const timers = vi.getTimerCount();
-    t.s.pulled(t.s.snapshot(), true);
+    source.pulled([], true);
     expect(vi.getTimerCount()).toBe(timers);
   });
 });

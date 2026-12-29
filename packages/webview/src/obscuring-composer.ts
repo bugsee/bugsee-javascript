@@ -1353,6 +1353,7 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     if (signal?.skip() === true) {
+      skipped = true; // the gate moves on without a post: what was last posted is no longer what it compares with (#1061)
       return; // native has not pulled since the last signal: its pull reads what is there then (#962)
     }
     let composed = composeOrFailClosed();
@@ -1391,6 +1392,7 @@ export function createObscuringComposer(opts: {
           const out = trail?.cover(set) ?? set;
           onCompose?.(out);
           pushed = set;
+          skipped = false;
           cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
         }
@@ -2089,6 +2091,8 @@ export function createObscuringComposer(opts: {
 
   /** The last posted set, without what the paint trail added: what a pull's answer is compared with. */
   let pushed: readonly SecureArea[] | undefined;
+  /** Has a post been withheld since (a signal out that no pull has answered)? */
+  let skipped = false;
   /** A set as text; undefined where the page breaks serialising (the pull must not fail on it). */
   const written = (areas: readonly SecureArea[] | undefined): string | undefined => {
     try {
@@ -2118,7 +2122,11 @@ export function createObscuringComposer(opts: {
         composeBroken = false; // the whole pull worked: the next failure is a new episode
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
-          source.pulled(ownAreas, unlikePushed(set)); // #1061
+          // #1061. Where the gate and the host agree, this set is the one to compare the next pull's with
+          if (!source.pulled(ownAreas, skipped ? undefined : unlikePushed(set))) {
+            pushed = set;
+          }
+          skipped = false;
         }
         // a pull places the frames afresh, and a push may not follow for a while (#962). Where it moves the watch on, the change
         // gate must not go on holding the old place, or the way back would be silent
