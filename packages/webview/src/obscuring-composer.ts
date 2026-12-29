@@ -64,7 +64,7 @@ import {
 // its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed masks this frame whole unless it says it has nothing to hide (#780).
 // Other windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (a frame that is masked until it reports, every frame
 // under `maskSilentFrames` and a sandboxed one without allow-scripts in every mode, is lifted by ITS OWN page reporting, as a scripted frame must; a page can never mask or unmask another frame).
-// The one bubble that takes a mask away is an empty one from a child that cannot be placed (#780): it counts only from a real message event.
+// The one bubble that lifts a whole-frame mask is an empty one from a child that cannot be placed (#780): it counts only from a real message event.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
@@ -1031,7 +1031,7 @@ export function createObscuringComposer(opts: {
       };
     };
     if (silent) {
-      // an <embed type="text/html"> hosts a document but has no window to report from: always masked whole
+      // an <embed type="text/html"> hosts a document but the element gives no window to tie a report to: always masked whole
       const embeds = inRoots('embed');
       for (let i = 0; i < embeds.length; i += 1) {
         addWhole(embeds[i] as ComposerElement);

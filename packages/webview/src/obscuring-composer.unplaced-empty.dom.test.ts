@@ -102,6 +102,16 @@ describe('an unplaced child that may have something to hide masks the whole page
     expect(c.snapshot()).toEqual([]);
   });
 
+  it('a farewell from a child whose document can be read, as a same-origin one can', () => {
+    const child = { ...unplaced(), document: {} };
+    const { c, last } = compose();
+    report(child, []);
+    expect(c.snapshot()).toEqual([]);
+    send(child, { __bugsee_secure_bubble_bye: 1, n: 'a' });
+    expect(last()).toEqual(WHOLE);
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
   it('a script that receives no events', () => {
     const { c } = compose();
     report(unplaced(), [], { h: 0 });
@@ -293,8 +303,8 @@ describe('a sub-frame reading a same-origin child itself (#780)', () => {
   /** What this window, composing as a sub-frame, last told its parent (in jsdom the top window is its own parent). */
   const lastPosted = (build: () => void) => {
     const posted: Array<{ areas?: unknown[]; m?: unknown }> = [];
-    vi.spyOn(window, 'postMessage').mockImplementation((message: never) => {
-      posted.push(message);
+    vi.spyOn(window, 'postMessage').mockImplementation((message: unknown) => {
+      posted.push(message as (typeof posted)[number]);
     });
     build();
     const c = createObscuringComposer({
