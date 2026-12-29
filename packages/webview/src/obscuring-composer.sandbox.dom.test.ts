@@ -477,6 +477,18 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
     });
   }
 
+  // every element of a parsed page arrives as a record of its own: only an attribute record can be of a sandbox
+  it('asks a record that is not of a `sandbox` change for its name only', async () => {
+    compose();
+    await tick();
+    const read = vi.spyOn(window.MutationRecord.prototype, 'oldValue', 'get');
+    document.body.append(document.createElement('div'));
+    document.body.setAttribute('data-x', '1');
+    await tick();
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+
   it('an iOS report that came BEFORE the widening keeps field masking, and the next load masks whole', async () => {
     const el = frame('');
     const { c } = compose();

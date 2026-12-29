@@ -1,3 +1,4 @@
+import { listLength } from '@bugsee/core';
 import {
   ArrayFrom,
   ArrayIsArray,
@@ -826,13 +827,19 @@ export function createObscuringComposer(opts: {
   };
   /** A restriction added and widened again before any compose read it (in one task, a navigation in between) shows only in the OLD value of a later record. */
   const holdFromRecords = (records: ArrayLike<unknown> | undefined): void => {
-    for (const record of ArrayFrom(records ?? [])) {
-      const { attributeName, oldValue, target } = record as {
+    // By index (a page may replace how a list iterates, #907), and a parsed page brings a record per element: what a record
+    // that is not of a `sandbox` change holds is not read.
+    const list = records ?? [];
+    const count = listLength(list);
+    for (let r = 0; r < count; r += 1) {
+      const record = list[r] as {
         attributeName?: string | null;
         oldValue?: string | null;
         target?: ComposerElement;
       };
-      if (attributeName === 'sandbox' && oldValue != null && !allowsScripts(oldValue)) {
+      if (record.attributeName !== 'sandbox') continue;
+      const { oldValue, target } = record;
+      if (oldValue != null && !allowsScripts(oldValue)) {
         try {
           hold(target as ComposerElement); // reads a page-reachable property: never throws into the page or skips the rest of the batch
         } catch (error) {
