@@ -2441,7 +2441,7 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     expect(proc.listenerCount('uncaughtException')).toBe(2);
   });
 
-  it('keeps the dialog’s time out of hang detection, over the application’s own watchdog', () => {
+  it('keeps the dialog’s time out of hang detection, over the application’s own watchdog', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     try {
@@ -2458,10 +2458,9 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
       const factory = fake.received?.options.hangWatchdogFactory;
       expect(factory?.({ thresholds: { fairMs: 1, mediumMs: 2, severeMs: 3 }, onHang })).toBe(made);
       proc.emit('uncaughtException', new Error('boom'));
-      given?.('fair', 3_000, 9_900);
+      for (let i = 0; i < 40; i++) await null;
+      given?.('fair', 3_000, 7_900); // measured while the dialog was open
       expect(onHang).not.toHaveBeenCalled();
-      vi.setSystemTime(20_000);
-      vi.advanceTimersByTime(0);
       given?.('fair', 3_000, 21_000);
       expect(onHang).toHaveBeenCalledExactlyOnceWith('fair', 3_000, 21_000);
     } finally {

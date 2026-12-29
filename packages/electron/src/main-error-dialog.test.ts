@@ -320,16 +320,15 @@ describe('installMainErrorDialog', () => {
 });
 
 describe('the dialog’s time and hang detection', () => {
-  /** A clock and a timer queue by hand: the timer runs only when the test says the main loop turned. */
+  /** A clock by hand, and no timer ever comes due: only microtasks run, as they do around Electron's dialog. */
   function time() {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const dialog = createDialogTime();
-    return {
-      dialog,
-      at: (ms: number) => vi.setSystemTime(ms),
-      turn: () => vi.advanceTimersByTime(0),
+    const drain = async () => {
+      for (let i = 0; i < 40; i++) await null;
     };
+    return { dialog, at: (ms: number) => vi.setSystemTime(ms), drain };
   }
   afterEach(() => {
     vi.useRealTimers();
@@ -340,48 +339,67 @@ describe('the dialog’s time and hang detection', () => {
     expect(dialog.covers(0, 1_000_000)).toBe(false);
   });
 
-  it('covers a stall measured while the dialog is open, however long that is', () => {
-    const { dialog } = time();
+  /** Electron's listener: the dialog comes from a promise chain. */
+  function electronOpens(hops: number, during: () => void): void {
+    let chain = Promise.resolve();
+    for (let i = 1; i < hops; i++) chain = chain.then(() => {});
+    void chain.then(during);
+  }
+
+  it.each([
+    1, 2, 5,
+  ])('is open for a dialog %i promise steps away, and closed right after it, with no timer run', async (hops) => {
+    const { dialog, at, drain } = time();
+    const seen: boolean[] = [];
     dialog.opens();
-    expect(dialog.covers(9_500, 13_000)).toBe(true);
-    expect(dialog.covers(9_500, 900_000)).toBe(true);
+    electronOpens(hops, () => {
+      at(900_000);
+      seen.push(dialog.covers(9_500, 13_000), dialog.covers(9_500, 900_000));
+    });
+    await drain();
+    // a stall measured at 13_000, after the dialog came up at 10_000, and one measured as late as 900_000
+    expect(seen).toEqual([true, true]);
+    expect(dialog.covers(900_000, 904_000)).toBe(false);
   });
 
-  it('keeps a hang measured before the dialog opened, though delivered after', () => {
-    const { dialog } = time();
+  it('keeps a hang the application runs between the exception and the dialog', async () => {
+    const { dialog, at, drain } = time();
     dialog.opens();
-    expect(dialog.covers(5_000, 8_000)).toBe(false);
-    expect(dialog.covers(5_000, 10_000)).toBe(false);
+    // a timer due with the throwing one runs before any microtask does
+    at(16_000);
+    expect(dialog.covers(10_000, 15_500)).toBe(false);
+    await drain();
+    expect(dialog.covers(10_000, 15_500)).toBe(false);
+    expect(dialog.covers(10_000, 16_000)).toBe(false);
   });
 
-  it('ends when the main loop turns again, not before', () => {
-    const { dialog, at, turn } = time();
+  it('keeps a stall that begins once the dialog is closed, and drops what was measured in it', async () => {
+    const { dialog, at, drain } = time();
     dialog.opens();
-    at(60_000); // the dialog blocks: no timer runs
-    expect(dialog.covers(60_000, 64_000)).toBe(true);
-    turn();
+    electronOpens(2, () => at(60_000));
+    await drain();
     expect(dialog.covers(60_000, 64_000)).toBe(false);
     // a report the watchdog made during the dialog, delivered only now
     expect(dialog.covers(9_500, 59_000)).toBe(true);
   });
 
-  it('remembers each of several dialogs', () => {
-    const { dialog, at, turn } = time();
+  it('remembers each of several dialogs', async () => {
+    const { dialog, at, drain } = time();
     dialog.opens();
-    at(20_000);
-    turn();
+    electronOpens(1, () => at(20_000));
+    await drain();
     at(30_000);
     dialog.opens();
-    at(40_000);
-    turn();
+    electronOpens(1, () => at(40_000));
+    await drain();
     expect(dialog.covers(9_500, 19_000)).toBe(true);
     expect(dialog.covers(29_500, 39_000)).toBe(true);
     expect(dialog.covers(22_000, 28_000)).toBe(false);
     expect(dialog.covers(41_000, 45_000)).toBe(false);
   });
 
-  it('hands the watchdog’s hangs on, except those of the dialog', () => {
-    const { dialog } = time();
+  it('hands the watchdog’s hangs on, except those of the dialog', async () => {
+    const { dialog, drain } = time();
     const onHang = vi.fn();
     const made = {} as EventLoopWatchdog;
     let deps: EventLoopWatchdogDeps | undefined;
@@ -393,13 +411,15 @@ describe('the dialog’s time and hang detection', () => {
     expect(create({ thresholds, onHang, heartbeatIntervalMs: 7 })).toBe(made);
     expect(deps).toMatchObject({ thresholds, heartbeatIntervalMs: 7 });
     dialog.opens();
-    deps?.onHang('fair', 3_000, 9_900); // measured at 12_900, in the dialog
+    electronOpens(1, () => {});
+    await drain();
+    deps?.onHang('fair', 3_000, 7_900); // measured at 10_900, in the dialog
     deps?.onHang('medium', 5_000, 4_000); // measured at 9_000, before it
     expect(onHang.mock.calls).toEqual([['medium', 5_000, 4_000]]);
   });
 
-  it('beats the heartbeat as the dialog closes, so that a hang right after it is its own', () => {
-    const { dialog, at, turn } = time();
+  it('beats the heartbeat as the dialog closes, so that a hang right after it is its own', async () => {
+    const { dialog, at, drain } = time();
     let beats: BigInt64Array | undefined;
     let cleared: unknown;
     const onHang = vi.fn();
@@ -427,9 +447,9 @@ describe('the dialog’s time and hang detection', () => {
     });
     watchdog.start();
     dialog.opens();
-    at(70_000);
+    electronOpens(2, () => at(70_000));
     expect(beats?.[0]).toBe(10_000n);
-    turn();
+    await drain();
     expect(beats?.[0]).toBe(70_000n);
     // the application blocks right away: the watchdog measures from that beat, and it is reported
     receive?.({ durationMs: 3_000, at: 73_000 });

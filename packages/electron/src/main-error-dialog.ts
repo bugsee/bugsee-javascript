@@ -110,20 +110,34 @@ export interface DialogTime {
 }
 
 /**
- * When Electron's dialog was open. It ends at the first timer after it opened: the dialog is shown from a microtask and blocks,
- * so no timer runs before it is closed.
+ * Electron's listener shows the dialog one or two promise steps after it is called. Well past that, and still before any timer:
+ * microtasks all run first.
+ */
+const STEPS_PAST_THE_DIALOG = 10;
+
+function afterSteps(steps: number, then: () => void): void {
+  queueMicrotask(steps === 0 ? then : () => afterSteps(steps - 1, then));
+}
+
+/**
+ * When Electron's dialog was open, marked by microtasks queued around Electron's own. Not by the exception and not by a timer:
+ * after an exception node runs what timers are due before any microtask, and a hang of the application's there, or in a timer
+ * that fell due while the dialog was up, is not the dialog's.
  */
 export function createDialogTime(): DialogTime {
   const spans: { from: number; to: number }[] = [];
   let closed: (() => void) | undefined;
   return {
     opens(): void {
-      const span = { from: Date.now(), to: Number.POSITIVE_INFINITY };
+      const span = { from: Number.POSITIVE_INFINITY, to: Number.POSITIVE_INFINITY };
       spans.push(span);
-      setTimeout(() => {
-        span.to = Date.now();
-        closed?.();
-      }, 0);
+      queueMicrotask(() => {
+        span.from = Date.now();
+        afterSteps(STEPS_PAST_THE_DIALOG, () => {
+          span.to = Date.now();
+          closed?.();
+        });
+      });
     },
     covers: (startedAt, measuredAt) =>
       spans.some((span) => measuredAt > span.from && startedAt < span.to),
