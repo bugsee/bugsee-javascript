@@ -581,14 +581,25 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
   return NO_LOSS;
 };
 
+/**
+ * The walk one `trim` keeps over each map it takes the oldest from, again and again. A new walk would pass every slot deleted
+ * since the map was last rebuilt, once per eviction. Each is asked only while its map is over its bound, so it is never
+ * run to its end. Held for one `trim` alone: an idle walk would keep every table the map has had since alive, with their nodes.
+ */
+interface Walks {
+  evicted?: MapIterator<[unknown, Added]>;
+  under?: MapIterator<unknown>;
+}
+
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
-const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
+const keepEvicted = (mem: Memory, node: unknown, entry: Added, walks: Walks): void => {
   mem.evicted.set(node, entry);
   mem.evictedOldest = MathMin(entry.at, mem.evictedOldest ?? entry.at);
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
-  const [oldNode, old] = mem.evicted.entries().next().value as [unknown, Added];
+  walks.evicted ??= mem.evicted.entries();
+  const [oldNode, old] = walks.evicted.next().value as [unknown, Added];
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
   if (under !== undefined && under !== null) {
@@ -596,7 +607,8 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(mem.evictedUnder.keys().next().value as unknown); // bounded: past this the oldest trace is let go
+      walks.under ??= mem.evictedUnder.keys();
+      mem.evictedUnder.delete(walks.under.next().value); // bounded: past this the oldest trace is let go
     }
   }
 };
@@ -616,6 +628,7 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
+  const walks: Walks = {};
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
   for (const [node, entry] of mem.adds) {
     if (mem.emptyCount <= MAX_REMEMBERED_ADDS) {
@@ -631,7 +644,7 @@ const trim = (mem: Memory): void => {
     } else {
       mem.adds.delete(node);
       mem.emptyCount -= 1;
-      keepEvicted(mem, node, entry);
+      keepEvicted(mem, node, entry, walks);
     }
   }
   // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
@@ -642,7 +655,7 @@ const trim = (mem: Memory): void => {
     if (entry.holds === true) {
       mem.adds.delete(node);
       mem.holderCount -= 1;
-      keepEvicted(mem, node, entry);
+      keepEvicted(mem, node, entry, walks);
     }
   }
 };
