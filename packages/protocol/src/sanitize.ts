@@ -1099,7 +1099,8 @@ export function gateNetworkBody(
   let reason: NoBodyReason | null = null;
   if (!options.captureWithoutType && (contentType === undefined || contentType.trim() === '')) {
     reason = 'no_content_type';
-  } else if (utf8ByteLength(body) > options.maxBytes) {
+    // a UTF-8 length is never below the string's: a longer string is over the limit without reading it
+  } else if (body.length > options.maxBytes || utf8ByteLength(body) > options.maxBytes) {
     reason = 'size_too_large';
   }
   if (reason === null) {
