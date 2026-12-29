@@ -478,7 +478,7 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
   }
 
   // every element of a parsed page arrives as a record of its own: only an attribute record can be of a sandbox
-  it('asks a record that is not of a `sandbox` change for its name only', async () => {
+  it('does not read the old value of a record that is not of a `sandbox` change', async () => {
     compose();
     await tick();
     const read = vi.spyOn(window.MutationRecord.prototype, 'oldValue', 'get');
@@ -487,6 +487,24 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
     await tick();
     expect(read).not.toHaveBeenCalled();
     read.mockRestore();
+  });
+
+  it('reads the records past a page that emptied how a list iterates', async () => {
+    const el = frame('allow-forms');
+    const { c } = compose();
+    const each = Array.prototype[Symbol.iterator];
+    // only a list of records answers nothing: everything else on the way iterates as before
+    Array.prototype[Symbol.iterator] = function (this: unknown[]) {
+      return each.call(this[0] instanceof window.MutationRecord ? [] : this);
+    };
+    try {
+      el.setAttribute('sandbox', 'allow-scripts'); // the old value, in the record, is all that says it was restricted
+      el.setAttribute('sandbox', 'allow-forms allow-scripts');
+      await tick();
+    } finally {
+      Array.prototype[Symbol.iterator] = each;
+    }
+    expect(c.snapshot()).toEqual(WHOLE);
   });
 
   it('an iOS report that came BEFORE the widening keeps field masking, and the next load masks whole', async () => {

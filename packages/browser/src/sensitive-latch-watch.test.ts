@@ -691,6 +691,19 @@ describe('coverSensitiveLatch (#909)', () => {
     expect(kept).toBe(false);
   });
 
+  it('judges the method it called, where each read of it answers another', () => {
+    let reads = 0;
+    const { kept, asked, list } = covered((tree) => {
+      const node = Object.defineProperty(nodeIn(tree), 'getRootNode', {
+        get: () => (++reads === 1 ? () => tree : reads === 2 ? platform.Node.prototype.getRootNode : () => ({})),
+      });
+      return [node, node];
+    });
+    expect(kept).toBe(true);
+    expect(asked).toEqual([list[0]]); // the second record asks the platform's: the first one's answer was not its
+    expect(reads).toBe(2);
+  });
+
   it('asks a platform node again after another node’s own method has run', () => {
     let inside = true;
     const { kept } = covered((tree) => {

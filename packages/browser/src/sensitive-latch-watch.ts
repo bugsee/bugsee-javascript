@@ -8,6 +8,7 @@ import {
   setSensitiveLatchWatcher,
   type TypeFlipRecord,
 } from '@bugsee/core';
+import { ReflectApply } from '@bugsee/util';
 import { hostGlobal, hostRead } from './host-global';
 
 // The browser side of the show-password latch (the set itself and its one definition of "sensitive" live in
@@ -150,8 +151,8 @@ const NONE = {};
  * Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see.
  *
  * A parser appends runs of children to one parent, so a target equal to the previous record's is not asked again. Only where
- * its `getRootNode` is the platform's: between the two records then runs nothing but platform code (the record's `target` and
- * that method), so nothing can have moved the node. A method of its own (a polyfill, a page) is asked every time.
+ * its `getRootNode` is the one this script found on `Node.prototype`: between the two records then run only the record's
+ * `target` and that method, neither of which moves a node. Any other method (a node's own, a later patch) is asked every time.
  */
 const allInTree = (target: object, records: readonly WatchRecord[]): boolean => {
   try {
@@ -159,8 +160,9 @@ const allInTree = (target: object, records: readonly WatchRecord[]): boolean => 
     for (let r = 0; r < records.length; r += 1) {
       const node = (records[r] as { target?: unknown }).target as { getRootNode(): unknown };
       if (node === same) continue;
-      if (node.getRootNode() !== target) return false;
-      same = node.getRootNode === platformRootNode ? node : NONE;
+      const ask = node.getRootNode; // read once: what is judged is what was called
+      if (ReflectApply(ask, node, []) !== target) return false;
+      same = ask === platformRootNode ? node : NONE;
     }
     return true;
   } catch {
