@@ -1353,22 +1353,36 @@ describe('replacements already returned survive the cap for the window (#803 ite
       expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
     });
 
-    it('the oldest is taken without walking the books from their head again (#1001): one walk each per call, however many are pushed out', () => {
-      const parents = Array.from({ length: 3000 }, () => div());
+    it('the oldest is taken without walking the books from their head again: one walk each per call, however many are pushed out', () => {
+      const burst = () => {
+        const parents = Array.from({ length: 3000 }, () => div());
+        latchSensitiveReplacements(parents.map((p) => addition(p, div())));
+      };
       const walks = [vi.spyOn(Map.prototype, 'entries'), vi.spyOn(Map.prototype, 'keys')];
       try {
-        latchSensitiveReplacements(parents.map((p) => addition(p, div())));
-        expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024); // thousands pushed out of both
+        burst();
+        burst(); // a walk is not kept from one call to the next: an idle one would hold on to what was deleted
+        expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
         for (const walk of walks) {
           // (of the two full books alone: other maps are walked once a call)
           const full = walk.mock.contexts.filter(
             (map) => (map as Map<unknown, unknown>).size >= 1024,
           );
-          expect(full).toHaveLength(1);
+          expect(full).toHaveLength(2);
         }
       } finally {
         for (const walk of walks) walk.mockRestore();
       }
+    });
+
+    it('the traces let go are the oldest ones', () => {
+      // 64 adds kept, 1024 evicted, 1024 traced, and 5 traces over the bound
+      const parents = Array.from({ length: 64 + 1024 + 1024 + 5 }, () => div());
+      latchSensitiveReplacements(parents.map((p) => addition(p, div())));
+      const [gone, kept] = [parents[4] as Fake, parents[5] as Fake];
+      latchSensitiveReplacements([removal(gone, secret()), removal(kept, secret())]);
+      expect(isLatchedSensitiveInput(fill(under(div(), gone)))).toBe(false);
+      expect(isLatchedSensitiveInput(fill(under(div(), kept)))).toBe(true);
     });
 
     it('after the window has emptied the books, the next overflow still pushes out the oldest first', () => {
@@ -3124,7 +3138,7 @@ describe('open shadow roots (#803 item 4)', () => {
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  // (two cases a form that read the added nodes later got wrong, #1001: what is decided, is decided when a node is added)
+  // (two swaps among many added nodes that a trial of reading those nodes later, at the loss, got wrong)
   it('what was noted before the swap cannot use up the shadow budget ahead of it', () => {
     const parent = div();
     // empties far past their bound, 70,000 elements below them: the books would hold the newest 64

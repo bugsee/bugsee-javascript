@@ -583,7 +583,7 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
 
 /**
  * The walk one `trim` keeps over each map it takes the oldest from, again and again. A new walk would pass every slot deleted
- * since the map was last rebuilt, once per eviction (#1001). Each is asked only while its map is over its bound, so it is never
+ * since the map was last rebuilt, once per eviction. Each is asked only while its map is over its bound, so it is never
  * run to its end. Held for one `trim` alone: an idle walk would keep every table the map has had since alive, with their nodes.
  */
 interface Walks {
