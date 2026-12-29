@@ -25,7 +25,10 @@ beforeEach(() => {
   useReplacementClock(() => tick);
   forgetRecentReplacements();
 });
-afterEach(() => useReplacementClock(undefined));
+afterEach(() => {
+  useReplacementClock(undefined);
+  useEngineNodeCheck(undefined);
+});
 
 // #773: a "show password" toggle implemented by REPLACING the input (conditional rendering with different keys, cloneNode,
 // outerHTML) produces a fresh `type=text` element the identity-keyed latch never saw. When a secret field is removed and a
@@ -3670,6 +3673,98 @@ describe('a batch that takes nothing away leaves the books as entering each node
     }) as never;
     latchSensitiveReplacements([addition(elsewhere, ...many(2))]); // pushes out the wrapper, then asks the next
     expect(atOnce).toBe(true);
+  });
+
+  describe("a query that answers as the engine's does, behind an accessor that runs page code", () => {
+    /** `node.querySelector` answers as it did, and runs `page` once, on its `read`th read. */
+    const behind = (node: Fake, read: number, page: () => void) => {
+      const own = node.querySelector;
+      let reads = 0;
+      Object.defineProperty(node, 'querySelector', {
+        configurable: true,
+        get: () => {
+          reads += 1;
+          if (reads === read) page();
+          return own;
+        },
+      });
+    };
+    // the real check reads the node's query and finds the engine's: here the read is what counts
+    const asTheEngineCheckDoes = () =>
+      useEngineNodeCheck((node) => typeof (node as Fake).querySelector === 'function');
+
+    it('matches the batch after all when that code takes a secret away while the arrivals are read', () => {
+      asTheEngineCheckDoes();
+      const parent = div();
+      const field = input({ type: 'text' });
+      const wrapper = div(field);
+      behind(wrapper, 1, () => latchSensitiveReplacements([removal(parent, secret())]));
+      latchSensitiveReplacements([addition(parent, wrapper)]);
+      expect(isLatchedSensitiveInput(field)).toBe(true);
+    });
+
+    it('matches the batch after all when it does so while an old entry is asked again in the trim', () => {
+      asTheEngineCheckDoes();
+      const [parent, elsewhere] = [div(), div()];
+      const meddler = div();
+      latchSensitiveReplacements([addition(elsewhere, meddler, ...many(63))]);
+      const field = input({ type: 'text' });
+      // the first read is the check of the old entries, the second is the trim asking again
+      behind(meddler, 2, () => latchSensitiveReplacements([removal(parent, secret())]));
+      latchSensitiveReplacements([addition(parent, div(field), div())]);
+      expect(isLatchedSensitiveInput(field)).toBe(true);
+    });
+  });
+
+  it("a page's query that adds during the trim sees the counts as they stand before the one asked has left", () => {
+    useEngineNodeCheck(undefined);
+    const [first, second, elsewhere] = [div(), div(), div()];
+    const [meddler, next] = [div(), div()];
+    latchSensitiveReplacements([addition(first, meddler)]);
+    latchSensitiveReplacements([addition(second, next)]);
+    latchSensitiveReplacements([addition(elsewhere, ...many(62))]);
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([addition(elsewhere, div())]);
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, div())]);
+    // `next` has left the books by now, so a fill that nothing reports is not asked about again
+    const field = input({ type: 'text' });
+    next.inner.push(field);
+    latchSensitiveReplacements([removal(second, secret())]);
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+
+  it("a page's query asked next in the trim finds the pushed out within their bound", () => {
+    useEngineNodeCheck(undefined);
+    const elsewhere = div();
+    const next = div();
+    latchSensitiveReplacements([addition(elsewhere, ...many(1200))]); // the pushed out are full, their trace is there
+    latchSensitiveReplacements([addition(elsewhere, div(), next, ...many(62))]);
+    let held: number | undefined;
+    next.querySelector = (() => {
+      held ??= rememberedReplacementCount();
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, div(), div())]); // one leaves, then `next` is asked
+    expect(held).toBe(65 + 1024 + 1);
+  });
+
+  it('one pushed out by a nested call and then again by the trim around it takes one place', () => {
+    useEngineNodeCheck(undefined);
+    const elsewhere = div();
+    const meddler = div();
+    latchSensitiveReplacements([addition(elsewhere, ...many(1200))]); // the pushed out are full, their trace is there
+    latchSensitiveReplacements([addition(elsewhere, meddler, ...many(63))]);
+    const before = rememberedReplacementCount();
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([addition(elsewhere, div())]);
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, div())]);
+    expect(rememberedReplacementCount() - before).toBe(0);
   });
 
   it('an empty the books hold that has an input by the time it would be pushed out is kept as one that has', () => {

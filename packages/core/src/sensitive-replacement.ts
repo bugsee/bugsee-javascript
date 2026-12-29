@@ -619,6 +619,10 @@ const leaveTrace = (mem: Memory, old: Added, walks: Walks): void => {
  */
 const keepLeaving = (mem: Memory, leaving: readonly Added[], walks: Walks): void => {
   let over = mem.evicted.size + leaving.length - MAX_EVICTED_ADDS;
+  // one filed by a call from inside the trim, and now by the trim: it has its place already
+  if (leaving.length === 1 && mem.evicted.has((leaving[0] as Added).node)) {
+    over -= 1;
+  }
   for (; over > 0 && mem.evicted.size > 0; over -= 1) {
     walks.evicted ??= mem.evicted.entries();
     const [node, old] = walks.evicted.next().value as [unknown, Added];
@@ -672,12 +676,13 @@ const trim = (mem: Memory, arriving: readonly Added[] = []): void => {
   };
   /** Let an empty go, unless asking again finds an input in it. */
   const leavesAsEmpty = (entry: Added, ask: boolean): boolean => {
-    mem.emptyCount -= 1;
     if (ask && holdsInput(entry.node)) {
       entry.holds = true;
+      mem.emptyCount -= 1;
       mem.holderCount += 1;
       return false;
     }
+    mem.emptyCount -= 1; // only after the page's query: a call from inside it finds the counts as they stand
     leave(entry);
     return true;
   };
@@ -1089,10 +1094,13 @@ export function latchSensitiveReplacements(
   const mem = memory;
   expireAll(mem, now);
   const isEngineNode = mem.lostParents.size === 0 ? engineNodeCheck() : undefined;
+  // A node's own query may stand behind an accessor and still answer as the engine's. If the code there took a secret away, the
+  // path below matches the batch after all (entering the same adds again changes nothing).
   if (
     isEngineNode !== undefined &&
     takesNothing(records) &&
-    enterArrivals(mem, records, now, isEngineNode)
+    enterArrivals(mem, records, now, isEngineNode) &&
+    mem.lostParents.size === 0
   ) {
     return settle(mem);
   }
