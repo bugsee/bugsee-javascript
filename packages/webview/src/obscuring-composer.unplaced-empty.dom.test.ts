@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer, MAX_CHILD_AREAS } from './obscuring-composer';
 import { FAIL_CLOSED_AREA, FAIL_CLOSED_FOCUSED_AREA } from './obscuring-source';
 import { getShadowTracker } from './shadow-roots';
@@ -19,10 +19,10 @@ const inner = { type: 'text', top: 1, left: 2, bottom: 3, right: 4 };
 
 /** A direct child window that no element of the document holds: what an `<embed>`ed document is to us. */
 const unplaced = () => ({ parent: window, closed: false });
-const send = (source: unknown, data: unknown) => {
-  const event = new MessageEvent('message', { data });
-  Object.defineProperty(event, 'source', { value: source });
-  window.dispatchEvent(event);
+// jsdom marks every event a script dispatches as untrusted, and a browser's `postMessage` event is trusted: call the listeners as the browser would
+let listeners: Array<(event: unknown) => void> = [];
+const send = (source: unknown, data: unknown, isTrusted = true) => {
+  for (const listener of listeners) listener({ data, source, isTrusted });
 };
 const report = (source: unknown, areas: unknown, extra: Record<string, unknown> = {}) =>
   send(source, { __bugsee_secure_bubble: 1, h: 1, n: 'a', q: 1, areas, ...extra });
@@ -38,7 +38,12 @@ const compose = () => {
     },
   });
   made.push(c);
+  const add = vi.spyOn(window, 'addEventListener');
   c.start();
+  listeners = add.mock.calls
+    .filter(([type]) => type === 'message')
+    .map(([, listener]) => listener as (event: unknown) => void);
+  add.mockRestore();
   return { c, pushed, last: () => pushed[pushed.length - 1] };
 };
 const embed = (type: string) => {
@@ -127,6 +132,21 @@ describe('an unplaced child that may have something to hide masks the whole page
     expect(c.snapshot()).toEqual(WHOLE);
   });
 
+  it('an empty report the page made itself, in the name of the child', () => {
+    const child = unplaced();
+    const { c } = compose();
+    const data = { __bugsee_secure_bubble: 1, h: 1, n: 'a', q: 1, areas: [] };
+    report(child, [inner]);
+    send(child, { ...data, q: 2 }, false);
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('an empty report of a frame whose own children may hold more', () => {
+    const { c } = compose();
+    report(unplaced(), [], { m: 1 });
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
   it('a child over the cap, which is never read', () => {
     const { c } = compose();
     report(unplaced(), new Array(MAX_CHILD_AREAS + 1).fill(inner));
@@ -194,6 +214,118 @@ describe('an unplaced child that may have something to hide masks the whole page
     report(unplaced(), undefined);
     expect(pushed.length).toBe(count);
     expect(c.snapshot()).toEqual([]);
+  });
+});
+
+describe('a sub-frame says when its empty list is not "nothing to hide" (#780)', () => {
+  /** A composer that is itself a sub-frame, holding one placed iframe at the origin. */
+  const subFrame = () => {
+    const heard = new Map<string, (event: unknown) => void>();
+    const posted: Array<{ areas: unknown[]; m?: unknown }> = [];
+    const win = {
+      parent: { postMessage: (message: never) => posted.push(message) },
+      addEventListener: (type: string, listener: (event: unknown) => void) => {
+        heard.set(type, listener);
+      },
+      removeEventListener: () => {},
+    };
+    const child = { parent: win };
+    const el = {
+      contentWindow: child,
+      getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 100, right: 100 }),
+    };
+    const c = createObscuringComposer({
+      document: {
+        querySelectorAll: (selector: string) => (selector.includes('iframe') ? [el] : []),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        body: {},
+      } as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    const say = (areas: unknown[], extra: Record<string, unknown> = {}) => {
+      heard.get('message')?.({
+        data: { __bugsee_secure_bubble: 1, h: 1, areas, ...extra },
+        source: child,
+        isTrusted: true,
+      });
+      return posted[posted.length - 1];
+    };
+    return { say };
+  };
+  const clippedAway = { type: 'text', top: 500, left: 0, bottom: 530, right: 50 };
+
+  it('a child field clipped out of its frame: the list is empty and marked', () => {
+    const { say } = subFrame();
+    expect(say([clippedAway])).toMatchObject({ areas: [], m: 1 });
+  });
+
+  it('a child that may hold more passes the mark up', () => {
+    const { say } = subFrame();
+    expect(say([], { m: 1 })).toMatchObject({ areas: [], m: 1 });
+  });
+
+  it('a child with nothing, and a set that lists areas, carry no mark', () => {
+    const { say } = subFrame();
+    expect(say([])).not.toHaveProperty('m');
+    const listed = say([{ type: 'text', top: 1, left: 1, bottom: 2, right: 2 }]);
+    expect(listed?.areas).toHaveLength(1);
+    expect(listed).not.toHaveProperty('m');
+  });
+});
+
+// A same-origin child without a script of its own is read by its parent (#856): that reading says as much as a report does.
+describe('a sub-frame reading a same-origin child itself (#780)', () => {
+  const at = (el: Element, top: number, size: number) => {
+    el.getBoundingClientRect = () =>
+      ({ top, left: 0, bottom: top + size, right: size, width: size, height: size }) as DOMRect;
+  };
+  const addFrame = (doc: Document) => {
+    const el = doc.body.appendChild(doc.createElement('iframe'));
+    at(el, 0, 100);
+    Object.defineProperty(el, 'offsetWidth', { value: 100 });
+    Object.defineProperty(el, 'offsetHeight', { value: 100 });
+    return el;
+  };
+  /** What this window, composing as a sub-frame, last told its parent (in jsdom the top window is its own parent). */
+  const lastPosted = (build: () => void) => {
+    const posted: Array<{ areas?: unknown[]; m?: unknown }> = [];
+    vi.spyOn(window, 'postMessage').mockImplementation((message: never) => {
+      posted.push(message);
+    });
+    build();
+    const c = createObscuringComposer({
+      document: document as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    window.dispatchEvent(new Event('scroll'));
+    return posted[posted.length - 1];
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a child with nothing secure leaves the empty list unmarked', () => {
+    const said = lastPosted(() => void addFrame(document));
+    expect(said).toMatchObject({ areas: [] });
+    expect(said).not.toHaveProperty('m');
+  });
+
+  it('a field clipped out of a frame inside the child marks it', () => {
+    const said = lastPosted(() => {
+      const inner = addFrame(addFrame(document).contentDocument as Document);
+      const doc = inner.contentDocument as Document;
+      const field = doc.body.appendChild(doc.createElement('input'));
+      field.type = 'password';
+      at(field, 500, 30); // below the 100 px frame that holds it
+    });
+    expect(said).toMatchObject({ areas: [], m: 1 });
   });
 });
 

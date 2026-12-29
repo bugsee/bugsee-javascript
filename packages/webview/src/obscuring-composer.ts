@@ -64,6 +64,7 @@ import {
 // its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed masks this frame whole unless it says it has nothing to hide (#780).
 // Other windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (a frame that is masked until it reports, every frame
 // under `maskSilentFrames` and a sandboxed one without allow-scripts in every mode, is lifted by ITS OWN page reporting, as a scripted frame must; a page can never mask or unmask another frame).
+// The one bubble that takes a mask away is an empty one from a child that cannot be placed (#780): it counts only from a real message event.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
@@ -696,8 +697,19 @@ export function createObscuringComposer(opts: {
    *  (undefined: unreadable): masked whole, whatever it lists. */
   const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
-  /** Children whose last report was literally an empty list, from a script proven to hear and not of an initial `about:blank` (#780). */
+  /** Children whose last report said they have nothing to hide (#780): see {@link acceptBubble}. */
   const saidEmpty = new WeakSet<object>();
+  /** May a child of this frame hold secure fields that the composed set need not list, such as one clipped out of its frame? Then an empty set of
+   *  ours does not mean we have nothing to hide (#780). */
+  const holdsMore = (): boolean => {
+    let more = false;
+    mapEach(childAreas, (_areas, win) => {
+      if (!saidEmpty.has(win as object)) {
+        more = true;
+      }
+    });
+    return more;
+  };
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
@@ -1387,6 +1399,8 @@ export function createObscuringComposer(opts: {
             ...proof,
             // a report of the initial `about:blank` must not end a parent's wait for the real document (#921)
             ...((document as unknown as { URL?: unknown }).URL === 'about:blank' ? { b: 1 } : {}),
+            // an empty list that is not "nothing to hide": a child of ours may have fields this one does not show (#780)
+            ...(composed.length === 0 && holdsMore() ? { m: 1 } : {}),
           },
           '*',
         );
@@ -1513,6 +1527,7 @@ export function createObscuringComposer(opts: {
           q?: unknown;
           h?: unknown;
           b?: unknown;
+          m?: unknown;
         }
       | null
       | undefined;
@@ -1629,7 +1644,14 @@ export function createObscuringComposer(opts: {
     // document than the attachment's (a cross-origin one committed: unreadable, so it carries no stamp we can see; or a new same-origin one),
     // so this report, from the current document's script, must not be dropped (#893)
     attachments.release(e.source);
-    acceptBubble(e.source, data.areas, doc, data.h === 1, data.b === 1);
+    // An empty list says "nothing to hide" only from a script proven to hear (else the frame may be a sandboxed one that cannot keep it fresh, #879),
+    // not of an initial `about:blank` (#921), not of a frame whose own children may hold more, and not in an event the page made itself
+    const mayBeNothing =
+      data.h === 1 &&
+      data.b !== 1 &&
+      data.m !== 1 &&
+      (event as { isTrusted?: unknown }).isTrusted !== false;
+    acceptBubble(e.source, data.areas, doc, data.h === 1, mayBeNothing);
     if (arrived) {
       syncAttachments(); // in the same step: the frame is read from now on
     }
@@ -1639,8 +1661,8 @@ export function createObscuringComposer(opts: {
     win: unknown,
     areas: readonly unknown[],
     producer: unknown,
-    heard = false,
-    blank = false,
+    heard: boolean,
+    mayBeNothing: boolean,
   ): void => {
     if (heard) {
       proven.add(win as object);
@@ -1648,9 +1670,8 @@ export function createObscuringComposer(opts: {
       proven.delete(win as object);
     }
     areasDoc.set(win as object, producer); // which document these areas are of: a later teardown must not drop another document's
-    // the RAW list: what `sanitize` drops is not nothing. A blank's report is not the asked-for document's (#921), and without the hearing proof the
-    // frame may be a sandboxed one whose script cannot keep it fresh (#879)
-    if (areas.length === 0 && heard && !blank) {
+    // the RAW list: what `sanitize` drops is not nothing
+    if (mayBeNothing && areas.length === 0) {
       saidEmpty.add(win as object);
     } else {
       saidEmpty.delete(win as object);
@@ -1722,12 +1743,19 @@ export function createObscuringComposer(opts: {
                 syncAttachments(); // what replaced the document may be attached to by now
                 return;
               }
-              const data = message as { areas?: unknown } | null;
+              const data = message as { areas?: unknown; m?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
               if (unheard.get(win as object)?.doc !== doc) {
                 unheard.delete(win as object); // the unheard script was another document's
               }
-              acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
+              // our own composer's post, read directly: no event a page could make, and no proof of hearing needed
+              acceptBubble(
+                win,
+                ArrayIsArray(data?.areas) ? data.areas : [],
+                doc,
+                false,
+                data?.m !== 1,
+              );
               syncAttachments(); // a re-opened document is noticed from its first change
             },
           },

@@ -471,17 +471,21 @@ describe('a pull before the next paint (#1021)', () => {
 // Where #780 and #1021 meet: the mask of a child that cannot be placed lifts when it says it has nothing left, and the screen may still show its field.
 describe('an unplaced <embed> child that goes from a field to nothing (#780, #1021)', () => {
   const report = (source: unknown, areas: unknown, q: number) => {
-    const event = new MessageEvent('message', {
+    // (jsdom marks a dispatched event untrusted, and only a browser's own message event may lift the mask)
+    listener({
       data: { __bugsee_secure_bubble: 1, h: 1, n: 'a', q, areas },
+      source,
+      isTrusted: true,
     });
-    Object.defineProperty(event, 'source', { value: source });
-    window.dispatchEvent(event);
   };
+  let listener: (event: unknown) => void;
 
   it('keeps the whole page covered until two frames have followed, then frees it', () => {
     document.body.appendChild(document.createElement('embed')).setAttribute('type', 'text/html');
     const child = { parent: window, closed: false };
+    const add = vi.spyOn(window, 'addEventListener');
     const c = compose();
+    listener = add.mock.calls.find(([type]) => type === 'message')?.[1] as typeof listener;
     report(child, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }], 1);
     expect(c.composer.snapshot()).toEqual([FAIL_CLOSED_AREA]);
     frames();

@@ -129,7 +129,10 @@ describe.each(ENGINES)('a child frame that cannot be placed (#780) - real $name'
       await masked().toContainEqual(WHOLE);
       await child.evaluate(() => document.querySelector('input')?.remove());
       await masked().toEqual(ownOnly);
-      // a navigation inside the embed: the next document is covered from its own report on
+      // a navigation inside the embed: covered once the old document has left, and still after the new one has reported
+      const reports = () =>
+        page.evaluate(() => (window as unknown as { __reports: number }).__reports);
+      const before = await reports();
       await child.evaluate(
         (url) => {
           location.href = url;
@@ -137,6 +140,8 @@ describe.each(ENGINES)('a child frame that cannot be placed (#780) - real $name'
         `${other}/?body=${encodeURIComponent(OWN)}`,
       );
       await masked().toContainEqual(WHOLE);
+      await expect.poll(reports, { timeout: 15_000 }).toBeGreaterThan(before);
+      expect(await snapshot(page)).toContainEqual(WHOLE);
     } finally {
       await page.close();
     }
