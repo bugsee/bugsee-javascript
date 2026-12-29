@@ -1418,6 +1418,39 @@ describe('deferred writing (`defer`)', () => {
     expect(t.urls()).toEqual(['held.png', 'ok.png', 'over.png']);
   });
 
+  it('loses no token to a held entry that settles between two runs of an older batch', () => {
+    const t = deferred({ burst: 10, ratePerSecond: 100 }); // the hold alone refills past the burst
+    const bad = entry({
+      name: 'https://cdn.example.com/held.png',
+      responseStatus: 404,
+      startTime: 4_990,
+      responseEnd: 4_999,
+    });
+    t.push(...many(9), bad); // one delivery, newest first: the held one is in the first run
+    t.step();
+    t.fire(); // its hold ends and it is admitted at the time it is now, later than the rest of the batch arrived
+    t.drain();
+    expect(t.urls()).toHaveLength(10);
+  });
+
+  it('gains no token either: the refill is not measured again from the older batch’s time', () => {
+    const t = deferred({ burst: 10, ratePerSecond: 10 });
+    const bad = entry({
+      name: 'https://cdn.example.com/held.png',
+      responseStatus: 404,
+      startTime: 4_990,
+      responseEnd: 4_999,
+    });
+    t.push(...many(9), bad);
+    t.step();
+    t.fire(); // 100 ms later
+    t.drain(); // one token is left
+    t.state.perfNow += 100; // one more refills
+    t.push(...many(3, { name: 'https://cdn.example.com/next.png' }));
+    t.drain();
+    expect(t.urls()).toHaveLength(12);
+  });
+
   it('holds a failure that has waited less than the hold for the rest of it, counted from its arrival', () => {
     const t = deferred();
     t.push(entry({ responseStatus: 404 }));

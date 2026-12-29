@@ -580,12 +580,13 @@ class ResourceTimingSourceImpl
       return false;
     }
     if (this.#refilledAt !== undefined) {
+      // a deferred entry judged at its arrival, behind a held one judged later, refills nothing and takes nothing back
       this.#tokens = MathMin(
         this.#burst,
-        this.#tokens + ((now - this.#refilledAt) / 1000) * this.#rate,
+        this.#tokens + (MathMax(0, now - this.#refilledAt) / 1000) * this.#rate,
       );
     }
-    this.#refilledAt = now;
+    this.#refilledAt = MathMax(now, this.#refilledAt ?? now);
     if (this.#tokens < 1) return false;
     this.#tokens -= 1;
     this.#admitted += ROWS_PER_RESOURCE;

@@ -6803,8 +6803,8 @@ describe('resource rows are written after `load`, in idle time', () => {
     };
     const doc = { ...fakeDomDocument(), readyState, visibilityState: 'visible', ...target };
     const fake = fakeGlobal();
-    const fire = (type: string): void => {
-      for (const l of [...(listeners.get(type) ?? [])]) l();
+    const fire = (type: string, event?: unknown): void => {
+      for (const l of [...(listeners.get(type) ?? [])]) (l as (e?: unknown) => void)(event);
     };
     const client = track(
       'tok',
@@ -6888,6 +6888,35 @@ describe('resource rows are written after `load`, in idle time', () => {
     p.deliver('a.png');
     expect(p.names()).toEqual(['a.png']);
     expect(errors).toContainEqual(new Error('no timers')); // beside the fake document's own masking probe error
+  });
+
+  it('stamps a late row’s `mono` when it is posted, once for the pair, and `ts` with the resource’s own time', () => {
+    let clock = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const p = page();
+    p.deliver('a.png');
+    clock = 9_000;
+    p.fire('load');
+    p.idle();
+    const rows = entriesOfType(unbatched(p.fake.msgs()), 'network') as unknown as Array<{
+      mono: number;
+      o: number;
+      ts: number;
+    }>;
+    expect(rows.map((r) => r.mono)).toEqual([9_000, 9_000]);
+    expect(rows.map((r) => Math.round(r.ts - r.o))).toEqual([1_000, 1_005]);
+  });
+
+  it('one row for a failed image: `flush` before the element’s own error event adds none after it', async () => {
+    const p = page();
+    p.deliver('missing.png', 404);
+    p.control({ command: 'flush' });
+    expect(p.names()).toEqual(['missing.png']);
+    p.fire('error', { target: { tagName: 'IMG', src: 'https://cdn.example.com/missing.png' } });
+    p.fire('load');
+    p.idle();
+    await new Promise((done) => setTimeout(done, 150));
+    expect(p.names()).toEqual(['missing.png']);
   });
 
   it('a resource that arrives while paused is not posted after resume', () => {

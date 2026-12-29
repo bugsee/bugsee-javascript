@@ -999,8 +999,8 @@ function launchCore(
         paused = false;
       } else if (command === 'flush') {
         flushQueuedRows();
-        // native calls flush before capturing a frame / opening a report so the timeline is current; it awaits
-        // the client's pending work (and will additionally drain the capture batch once batching lands).
+        // for a host that wants the timeline current (before a frame, a report): writes the rows waiting for `load` and awaits
+        // the client's pending work. No host sends it today; one that sent it often during loading would undo their deferral.
         void publicClient.flush();
       } else if (command === 'stop') {
         void publicClient.stop();
