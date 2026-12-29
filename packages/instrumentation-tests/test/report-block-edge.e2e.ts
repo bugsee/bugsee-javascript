@@ -5,7 +5,7 @@
 // A deployed Worker's clock does not advance during pure CPU work, so the block is measured from outside, as the latency of
 // `/state` requests polled while the report builds. The fixture starts the report only after its response is out: started at once,
 // most of it ran before the polling did, and what was timed was the upload (#1033).
-// The mock collector runs in this process and holds it while it validates the upload (measured 100-120 ms), which a poll in flight
+// The mock collector runs in this process and holds it while it validates the upload (100-120 ms on a developer machine), which a poll in flight
 // then includes. That is under both limits (300 ms, and half an unpaced block of 600-900 ms), and the paced figure is a best of 3.
 //
 // Two workers are run: `@bugsee/cloudflare` (nodejs_compat: `setImmediate` exists) and
