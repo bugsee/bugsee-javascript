@@ -8,6 +8,7 @@ import {
   setSensitiveLatchWatcher,
   type TypeFlipRecord,
 } from '@bugsee/core';
+import { ReflectApply } from '@bugsee/util';
 import { hostGlobal, hostRead } from './host-global';
 
 // The browser side of the show-password latch (the set itself and its one definition of "sensitive" live in
@@ -138,12 +139,31 @@ const latchNow = (watch: Watch): void => {
   }
 };
 
-/** Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see. */
+/** The platform's `getRootNode`, as this script found it. */
+const platformRootNode = hostRead(
+  () =>
+    (globalThis as { Node?: { prototype: { getRootNode?: unknown } } }).Node?.prototype.getRootNode,
+);
+/** No target: not one a record can have. */
+const NONE = {};
+
+/**
+ * Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see.
+ *
+ * A parser appends runs of children to one parent, so a target equal to the previous record's is not asked again. Only where
+ * the `getRootNode` read for this record, as for the previous one, is the one this script found on `Node.prototype`: between
+ * the two calls then run only the record's `target` and that read, and neither is expected to move a node. The method is read
+ * for every record, so any other one (a node's own, a later patch) is asked every time.
+ */
 const allInTree = (target: object, records: readonly WatchRecord[]): boolean => {
   try {
+    let same: unknown = NONE;
     for (let r = 0; r < records.length; r += 1) {
       const node = (records[r] as { target?: unknown }).target as { getRootNode(): unknown };
-      if (node.getRootNode() !== target) return false;
+      const ask = node.getRootNode; // read once per record: what is judged is what was called
+      if (node === same && ask === platformRootNode) continue;
+      if (ReflectApply(ask, node, []) !== target) return false;
+      same = ask === platformRootNode ? node : NONE;
     }
     return true;
   } catch {
