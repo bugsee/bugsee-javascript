@@ -334,6 +334,7 @@ export {
   type RecoverNativeCrashesOptions,
   recoverNativeCrashes,
 } from './native-crash-recovery';
+export { own as engineMethod } from './native-reads';
 export { guarded, neverThrow } from './never-throw';
 export {
   createNotifyRelay,

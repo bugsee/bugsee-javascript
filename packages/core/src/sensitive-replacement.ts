@@ -6,6 +6,7 @@ import {
   ReflectApply,
   startQuietTimer,
 } from '@bugsee/util';
+import { engineNodeCheck } from './native-reads';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -724,38 +725,20 @@ const takesNothing = (records: readonly ReplacementRecord[]): boolean => {
 };
 
 /**
- * Match the remembered adds against what is lost.
- * (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
- * (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
- * bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
- */
-const matchAdds = (mem: Memory, now: number): void => {
-  shadowBatchLeft = MAX_SHADOW_MATCH;
-  for (const entry of mem.adds.values()) {
-    matchEntry(mem, entry, now);
-  }
-};
-
-/**
  * `remember` and `trim` for a batch that removed nothing while nothing is lost, so that nothing is matched: the same entries in
  * the same order under the same bounds, decided at the same moment. A parser's batch brings thousands of nodes, of which the
  * books keep a few hundred; the others are not entered.
+ *
+ * It reads in another order than `remember` and `trim` do, so it is taken only where no page code can run in between: false, with
+ * nothing changed, where a node it would read (of the batch, or in the books and to be asked again) fails `isEngineNode`.
  */
-const enterArrivals = (mem: Memory, records: readonly ReplacementRecord[], now: number): void => {
-  const listed: Added[] = [];
-  try {
-    listArrivals(listed, records, now);
-  } finally {
-    enterListed(mem, listed, now); // a record that throws part-way leaves what was read before it in the books
-  }
-};
-
-/** `listed` with what the batch added, in order. */
-const listArrivals = (
-  listed: Added[],
+const enterArrivals = (
+  mem: Memory,
   records: readonly ReplacementRecord[],
   now: number,
-): void => {
+  isEngineNode: (node: unknown) => boolean,
+): boolean => {
+  const listed: Added[] = [];
   for (let r = 0; r < records.length; r += 1) {
     const record = records[r] as ReplacementRecord;
     if (record.type !== 'childList') {
@@ -766,15 +749,20 @@ const listArrivals = (
     for (let a = 0; a < count; a += 1) {
       const node = came[a];
       if (mayHoldInput(node)) {
+        if (!isEngineNode(node)) {
+          return false;
+        }
         listed[listed.length] = { parent: record.target, node, at: now };
       }
     }
   }
-};
-
-const enterListed = (mem: Memory, listed: readonly Added[], now: number): void => {
   if (listed.length === 0) {
-    return;
+    return true;
+  }
+  for (const entry of mem.adds.values()) {
+    if (entry.holds !== true && !isEngineNode(entry.node)) {
+      return false;
+    }
   }
   // a node listed twice takes its last place: seen from the back, the first one counts
   const seen = new SetCtor<unknown>();
@@ -782,14 +770,6 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
     const entry = listed[i] as Added;
     entry.out = seen.has(entry.node);
     seen.add(entry.node);
-  }
-  // Every read of a node first, the books after: a page's own method may call back in here, and that call must find the books
-  // and their counts as they were, with none of this batch half in them.
-  for (let i = 0; i < listed.length; i += 1) {
-    const entry = listed[i] as Added;
-    if (entry.out !== true) {
-      entry.holds = mem.adds.get(entry.node)?.holds ?? holdsInput(entry.node);
-    }
   }
   const arriving: Added[] = [];
   for (let i = 0; i < listed.length; i += 1) {
@@ -800,6 +780,7 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
     const known = mem.adds.get(entry.node);
     if (known === undefined) {
       mem.evicted.delete(entry.node); // added again after the cap pushed it out: a new entry, one place in the books
+      entry.holds = holdsInput(entry.node);
       if (entry.holds) {
         mem.holderCount += 1;
       } else {
@@ -814,17 +795,8 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
       arriving[arriving.length] = known;
     }
   }
-  if (mem.lostParents.size === 0) {
-    trim(mem, arriving);
-    return;
-  }
-  // page code run by one of the reads above called in here and took a secret away: this batch is matched after all
-  for (let i = 0; i < arriving.length; i += 1) {
-    const entry = arriving[i] as Added; // by index: a page may replace how an array iterates (#907)
-    mem.adds.set(entry.node, entry);
-  }
-  matchAdds(mem, now);
-  trim(mem);
+  trim(mem, arriving);
+  return true;
 };
 
 /** Drop `entry` from the books (it expired). */
@@ -1103,8 +1075,12 @@ export function latchSensitiveReplacements(
   }
   const mem = memory;
   expireAll(mem, now);
-  if (mem.lostParents.size === 0 && takesNothing(records)) {
-    enterArrivals(mem, records, now);
+  const isEngineNode = mem.lostParents.size === 0 ? engineNodeCheck() : undefined;
+  if (
+    isEngineNode !== undefined &&
+    takesNothing(records) &&
+    enterArrivals(mem, records, now, isEngineNode)
+  ) {
     return settle(mem);
   }
   let added = false;
@@ -1194,7 +1170,13 @@ export function latchSensitiveReplacements(
     }
   }
   if (mem.lostParents.size > 0) {
-    matchAdds(mem, now);
+    // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
+    // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
+    // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
+    shadowBatchLeft = MAX_SHADOW_MATCH;
+    for (const entry of mem.adds.values()) {
+      matchEntry(mem, entry, now);
+    }
   }
   if (added) {
     trim(mem);

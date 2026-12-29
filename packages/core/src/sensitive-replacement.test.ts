@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useEngineNodeCheck } from './native-reads';
 import {
   isLatchedSensitiveInput,
   isLatchLeased,
@@ -1377,6 +1378,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
     });
 
     it('a batch that takes nothing away enters only what the books keep: the rest only leaves its trace', () => {
+      useEngineNodeCheck(() => true);
       const parent = div();
       const nodes = empties(5000);
       const entered = vi.spyOn(Map.prototype, 'set');
@@ -1386,6 +1388,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
         expect(entered.mock.calls.length).toBeLessThan(64 + 1024 + 10);
       } finally {
         entered.mockRestore();
+        useEngineNodeCheck(undefined);
       }
       expect(rememberedReplacementCount()).toBe(64 + 1024 + 1);
     });
@@ -3504,6 +3507,9 @@ describe('lists are read by index and platform length, not by their iterator', (
 // A batch that takes nothing away is entered without passing every node through the books (#1001). The same batch with a
 // removed node that holds nothing takes the long way, so each case is run both ways and must end the same.
 describe('a batch that takes nothing away leaves the books as entering each node would', () => {
+  beforeEach(() => useEngineNodeCheck(() => true));
+  afterEach(() => useEngineNodeCheck(undefined));
+
   const under = (child: Fake, parent: Fake): Fake => {
     (child as unknown as { parentNode: unknown }).parentNode = parent;
     return child;
@@ -3571,6 +3577,16 @@ describe('a batch that takes nothing away leaves the books as entering each node
     expect(rememberedReplacementCount()).toBe(1);
   });
 
+  it('a batch that brings no element leaves the books alone', () => {
+    const set = vi.spyOn(Map.prototype, 'set');
+    const returned = latchSensitiveReplacements([addition(div(), 'text'), { type: 'attributes' }]);
+    const calls = set.mock.calls.length;
+    set.mockRestore();
+    expect(returned).toEqual([]);
+    expect(calls).toBe(0);
+    expect(rememberedReplacementCount()).toBe(0);
+  });
+
   it('a node listed twice in one batch takes its last place', () => {
     bothWays((enter) => {
       const parent = div();
@@ -3588,70 +3604,37 @@ describe('a batch that takes nothing away leaves the books as entering each node
     expect(isLatchedSensitiveInput(moved)).toBe(true);
   });
 
-  it('a secret that page code takes away while the batch is being read still hands over to what the batch added', () => {
+  it("a batch with a node whose query is not the engine's is entered node by node", () => {
+    const odd = div();
+    useEngineNodeCheck((node) => node !== odd);
+    const set = vi.spyOn(Map.prototype, 'set');
+    latchSensitiveReplacements([addition(div(), ...many(5000), odd)]);
+    const calls = set.mock.calls.length;
+    set.mockRestore();
+    expect(calls).toBeGreaterThan(5000);
+  });
+
+  it('where the reads are not known to be the engine’s, every node is entered as before', () => {
+    useEngineNodeCheck(undefined); // no DOM here: the engine's members cannot be found
+    const set = vi.spyOn(Map.prototype, 'set');
+    latchSensitiveReplacements([addition(div(), ...many(5000))]);
+    const calls = set.mock.calls.length;
+    set.mockRestore();
+    expect(calls).toBeGreaterThan(5000);
+  });
+
+  it("a node in the books whose query is not the engine's is asked again on the long way", () => {
     const parent = div();
     const next = input({ type: 'text' });
-    const meddler = div();
-    meddler.querySelector = (() => {
-      meddler.querySelector = () => null;
-      latchSensitiveReplacements([removal(parent, secret())]); // a nested call, from a page's own method
+    const late = div();
+    useEngineNodeCheck((node) => node !== late);
+    latchSensitiveReplacements([addition(div(), late)]); // the oldest empty: asked again when pushed out
+    late.querySelector = (() => {
+      late.querySelector = () => null;
+      latchSensitiveReplacements([removal(parent, secret())]); // a page's own method calling in
       return null;
     }) as never;
-    latchSensitiveReplacements([addition(parent, next, meddler, ...many(1200))]);
-    expect(isLatchedSensitiveInput(next)).toBe(true);
-    expect(rememberedReplacementCount()).toBeLessThan(1150); // and the books are back within their bounds
-  });
-
-  it('a nested call during the reads does not count the adds that are not in the books yet', () => {
-    const [parent, other] = [div(), div()];
-    const inner = input({ type: 'text' });
-    const wrapper = div(inner);
-    latchSensitiveReplacements([addition(parent, wrapper)]); // the oldest holder
-    latchSensitiveReplacements([addition(other, ...Array.from({ length: 255 }, () => input()))]); // at the bound
-    const meddler = div(input());
-    meddler.querySelector = (() => {
-      meddler.querySelector = () => ({});
-      latchSensitiveReplacements([addition(other, div())]); // trims the books as they are
-      latchSensitiveReplacements([removal(parent, secret())]);
-      return {};
-    }) as never;
-    latchSensitiveReplacements([addition(other, div(input()), meddler)]);
-    expect(isLatchedSensitiveInput(inner)).toBe(true);
-  });
-
-  it('a batch a nested call turns into a match is entered whatever a page did to array iteration', () => {
-    const parent = div();
-    const next = input({ type: 'text' });
-    const meddler = div();
-    const iterator = Array.prototype[Symbol.iterator];
-    meddler.querySelector = (() => {
-      meddler.querySelector = () => null;
-      latchSensitiveReplacements([removal(parent, secret())]);
-      Array.prototype[Symbol.iterator] = function* () {} as never;
-      return null;
-    }) as never;
-    try {
-      latchSensitiveReplacements([addition(parent, next, meddler)]);
-    } finally {
-      Array.prototype[Symbol.iterator] = iterator;
-    }
-    // both adds, the parent that lost and the field it lost
-    expect(rememberedReplacementCount()).toBe(4);
-  });
-
-  it('a record that throws leaves what was read before it in the books', () => {
-    const parent = div();
-    const next = input({ type: 'text' });
-    const broken = {
-      type: 'childList',
-      addedNodes: [div()],
-      removedNodes: [] as unknown[],
-      get target(): unknown {
-        throw new Error('target');
-      },
-    };
-    expect(() => latchSensitiveReplacements([addition(parent, next), broken])).toThrow('target');
-    latchSensitiveReplacements([removal(parent, secret())]);
+    latchSensitiveReplacements([addition(parent, next, ...many(64))]);
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
