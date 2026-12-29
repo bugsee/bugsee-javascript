@@ -148,7 +148,7 @@ const run = async (seed: number, steps: number): Promise<number> => {
     return field;
   };
   const step = async (): Promise<string> => {
-    const kind = random(20);
+    const kind = random(21);
     const target = any();
     switch (kind) {
       case 0:
@@ -238,6 +238,24 @@ const run = async (seed: number, steps: number): Promise<number> => {
         }
         pick(containers()).append(document.createElement('i'));
         return 'latch a wrapper';
+      }
+      case 19: {
+        // the page holds nothing but a plain field that a latched wrapper's opt-out keeps out; then the opt-out goes
+        failSink = false;
+        failOwner = false;
+        failing.rect = false;
+        document.body.replaceChildren();
+        document.head.replaceChildren();
+        const holder = document.createElement('div');
+        const field = document.createElement('input');
+        made.push(holder, field);
+        latchSensitiveInput(holder);
+        holder.className = 'bugsee-show';
+        holder.append(field);
+        document.body.append(holder);
+        await settle();
+        holder.className = '';
+        return 'released';
       }
       case 18: {
         const holder = document.createElement('div');
