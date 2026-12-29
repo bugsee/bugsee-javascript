@@ -110,13 +110,13 @@ const hasFrameScript = (doc: unknown): boolean => {
     return false;
   }
 };
-/** The script's probe as stamped on its document; `stopped` marks one whose script stopped. */
-type FrameProbe = (() => boolean) & { stopped?: true };
-/** Is the script that stamped this document STOPPED (a deaf one is not)? Its stamp is deleted, or, where the page froze the document, marked. */
+/** The script's probe as stamped on its document; `stopped` asks whether its script stopped. */
+type FrameProbe = (() => boolean) & { stopped?: () => boolean };
+/** Is the script that stamped this document STOPPED (a deaf one is not)? Its stamp is deleted, or, where the page froze the document, says so. */
 const scriptStopped = (doc: unknown): boolean => {
   try {
     const probe = (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] as FrameProbe | undefined;
-    return probe === undefined || probe.stopped === true;
+    return probe === undefined || probe.stopped?.() === true;
   } catch {
     return true; // unreadable: the takeover rules only mask more
   }
@@ -2080,10 +2080,11 @@ export function createObscuringComposer(opts: {
             win.dispatchEvent?.(newEvent(document, FRAME_PING));
             return heard;
           };
+          // asked, never written at stop(): the stamp may outlive the `delete` (a frozen document), and the page may freeze the probe
+          probe.stopped = (): boolean => !live;
           rec[FRAME_SCRIPT_STAMP] = probe;
           unstamp = (): void => {
             live = false; // first: whatever fails below, a stopped script never speaks for the document again
-            probe.stopped = true; // the stamp may outlive the `delete` (a frozen document)
             try {
               delete rec[FRAME_SCRIPT_STAMP];
             } finally {

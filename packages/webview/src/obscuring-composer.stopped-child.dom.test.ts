@@ -434,13 +434,14 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
   it('CONTROL: a script that only went deaf (the stamp stays, as after a rewrite) is no stop: the nested frame is left as before', async () => {
     const { inner, script, last } = page();
     const child = await nested(inner, inner.defaultView as Window);
-    const { mute } = script();
+    const { heard, mute } = script();
     await settle();
     child.report();
     await settle();
     mute();
-    (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')] = () =>
-      false;
+    // what document.open() does to the real stamp's listener: it stays stamped and unstopped, and hears nothing
+    const ping = heard.get('__bugsee_frame_ping') as EventListener;
+    (inner.defaultView as Window).removeEventListener('__bugsee_frame_ping', ping);
     password(inner, 100);
     document.body.appendChild(document.createElement('div'));
     await settle();
@@ -475,7 +476,10 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     }
   });
 
-  it('a stopped script whose stamp cannot be deleted (a frozen document) is taken over by the same rules', async () => {
+  it.each([
+    ['', false],
+    [', the stamp function frozen too', true],
+  ])('a stopped script whose stamp cannot be deleted (a frozen document%s) is taken over by the same rules', async (_name, deep) => {
     const { inner, script, last } = page();
     const { own } = script();
     await settle();
@@ -483,6 +487,11 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     child.report();
     await settle();
     expect(last()).not.toContainEqual(expect.objectContaining(box));
+    if (deep) {
+      Object.freeze(
+        (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')],
+      );
+    }
     Object.freeze(inner);
     own.stop();
     await settle();
