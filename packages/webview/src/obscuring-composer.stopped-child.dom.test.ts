@@ -431,7 +431,7 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     }
   });
 
-  it('CONTROL: a document whose script only went deaf (rewritten: the stamp stays) is read as before', async () => {
+  it('CONTROL: a script that only went deaf (the stamp stays, as after a rewrite) is no stop: the nested frame is left as before', async () => {
     const { inner, script, last } = page();
     const child = await nested(inner, inner.defaultView as Window);
     const { mute } = script();
@@ -441,9 +441,79 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     mute();
     (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')] = () =>
       false;
+    password(inner, 100);
     document.body.appendChild(document.createElement('div'));
     await settle();
+    expect(last()).toContainEqual(expect.objectContaining({ top: 152, left: 62 })); // the parent reads it
     expect(last()).not.toContainEqual(expect.objectContaining(box));
+  });
+
+  // The stopped script held it whole while it loaded; the new reader must not take it for one that has.
+  it('a nested frame still loading stays masked', async () => {
+    const { inner, script, published, last } = page();
+    const { own } = script();
+    await settle();
+    const frame = inner.createElement('iframe');
+    frame.setAttribute('src', 'https://other.example/slow');
+    Object.defineProperty(frame, 'offsetWidth', { value: 100 });
+    Object.defineProperty(frame, 'offsetHeight', { value: 100 });
+    frame.getBoundingClientRect = () => ({ top: 100, left: 0, bottom: 200, right: 100 }) as DOMRect;
+    frame.style.border = '0';
+    // A browser shows the initial blank document until the navigation commits (jsdom shows the URL).
+    const initial = document.implementation.createHTMLDocument('');
+    Object.defineProperty(initial, 'URL', { value: 'about:blank' });
+    Object.defineProperty(frame, 'contentDocument', { value: initial });
+    inner.body.appendChild(frame);
+    await settle();
+    expect(last()).toContainEqual(expect.objectContaining(box));
+    const from = published.length;
+    own.stop();
+    await settle();
+    expect(published.length).toBeGreaterThan(from);
+    for (const areas of published.slice(from)) {
+      expect(areas).toContainEqual(expect.objectContaining(box));
+    }
+  });
+
+  it('CONTROL: an ordinary start takes a frame already there for loaded, blank or not', async () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    frame.setAttribute('src', 'https://other.example/slow');
+    Object.defineProperty(frame, 'offsetWidth', { value: 100 });
+    Object.defineProperty(frame, 'offsetHeight', { value: 100 });
+    frame.getBoundingClientRect = () => ({ top: 100, left: 0, bottom: 200, right: 100 }) as DOMRect;
+    frame.style.border = '0';
+    const initial = document.implementation.createHTMLDocument('');
+    Object.defineProperty(initial, 'URL', { value: 'about:blank' });
+    Object.defineProperty(frame, 'contentDocument', { value: initial });
+    const published: Area[][] = [];
+    const composer = createObscuringComposer({
+      document: document as never,
+      window: window as never,
+      isTopFrame: true,
+      onCompose: (areas) => void published.push(areas as never),
+    });
+    made.push(composer);
+    composer.start();
+    await settle();
+    expect(published.length).toBeGreaterThan(0);
+    expect(published.flat()).toEqual([]);
+  });
+
+  it('a reader whose start failed still publishes what it reads later, the keyboard flag included', async () => {
+    const { inner, script, last } = page();
+    const { own } = script();
+    await settle();
+    const win = inner.defaultView as Window;
+    const add = win.addEventListener.bind(win);
+    win.addEventListener = ((type: string, ...rest: [EventListener]) => {
+      if (type === 'message') throw new Error('page-patched addEventListener');
+      add(type, ...rest);
+    }) as typeof win.addEventListener;
+    own.stop();
+    await settle();
+    (inner.querySelector('input') as HTMLInputElement).focus();
+    await settle();
+    expect(last()).toContainEqual(expect.objectContaining({ type: 'text', focused: true }));
   });
 });
 

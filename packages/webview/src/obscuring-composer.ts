@@ -2088,7 +2088,11 @@ export function createObscuringComposer(opts: {
           const first = queryAll<ComposerElement>(document, 'iframe');
           for (let i = 0; i < first.length; i += 1) {
             const el = first[i] as ComposerElement;
-            if (!awaited.has(el)) {
+            // A takeover comes while the page is running: one still on its initial document has not loaded.
+            const blank =
+              opts.takeover === true &&
+              (el as { contentDocument?: Document | null }).contentDocument?.URL === 'about:blank';
+            if (!awaited.has(el) && !blank) {
               settled.add(el); // (on a restart: one already pending stays so)
             }
           }
@@ -2247,6 +2251,7 @@ export function createObscuringComposer(opts: {
         // attached — native stood its own masking down and every SUB-FRAME became invisible, with nothing
         // able to detect it. Degrade to masking the whole frame instead.
         startFailed = true;
+        marking = false; // what a takeover held back posts again: a reader that failed must not stay silent
         onError?.(error);
         failClosed();
         return;

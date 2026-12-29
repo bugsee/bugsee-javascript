@@ -54,6 +54,7 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
 
   const serve = async (host: string): Promise<string> => {
     const server = createServer((req, res) => {
+      if (req.url === '/hang') return; // a frame that stays on its initial document
       res.setHeader('content-type', 'text/html');
       if (req.url === '/top') res.end(topBody);
       else if (req.url === '/next') res.end(doc(input(200)));
@@ -221,6 +222,26 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
           a.left <= 110 && a.top <= 170 && a.right >= 210 && a.bottom >= 200;
         expect(set.some(covers)).toBe(true);
       }
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it('a stopped frame holding one still loading: that one stays masked', async () => {
+    const page = await boot('same');
+    try {
+      const child = page.frames()[1] as Frame;
+      await settled(page, [field(10)]);
+      await addField(child, iframe(`${origins.cross}/hang`, 200, 200));
+      const pending = expect.objectContaining({ type: 'hidden', left: 100, top: 160, bottom: 360 });
+      await pushed(page, [field(10), pending]);
+      await quiet(page);
+      const from = (await pushes(page)).length;
+      await stopFrame(child);
+      await addField(child, input(300));
+      await pushed(page, [field(10), field(300), pending]);
+      for (const set of (await pushes(page)).slice(from)) expect(set).toContainEqual(pending);
+      expect(await snapshot(page)).toEqual([field(10), field(300), pending]);
     } finally {
       await page.close();
     }
