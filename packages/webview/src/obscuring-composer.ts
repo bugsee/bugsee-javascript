@@ -1978,6 +1978,8 @@ export function createObscuringComposer(opts: {
     signature: layoutSignature,
     // no child has reported and none went unattached: nothing here depends on where a frame stands
     idle: () => childAreas.size === 0 && !attachFailed,
+    // a root built outside the page is listed, so hooked, only once its host is in it: that batch may bring nothing to mask
+    onQuiet: hookShadowLoads,
     onDomChange: (records) => {
       framesDirty = true; // a frame may have been added or removed
       holdFromRecords(records); // before anything reads or attaches to the frames

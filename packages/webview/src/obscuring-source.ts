@@ -21,7 +21,7 @@ import {
   setHas,
 } from './dom-reads';
 import type { SecureArea } from './protocol';
-import { anyShown, mayHold, nothingIn, retouched } from './quiet';
+import { mayHold, nothingIn, retouched } from './quiet';
 import { createSecureWatch } from './secure-watch';
 import {
   getShadowTracker,
@@ -291,6 +291,8 @@ export function createObscuringSource(opts: {
   /** Has the owner nothing of its own that a change of this document could touch? Asked before the source stops reading
    *  a page on which nothing is known. */
   idle?: () => boolean;
+  /** A batch read no further: what the owner keeps up to date at every batch and that costs no query. */
+  onQuiet?: () => void;
   /** Told first on every DOM mutation batch, with its records (and on every backstop poll, where no ResizeObserver exists, without): what the composer caches about frames is stale. */
   onDomChange?: (records?: ArrayLike<unknown>) => void;
   /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
@@ -711,13 +713,12 @@ export function createObscuringSource(opts: {
           // knows it was secret. The replacement match below needs it latched to see the swap (#773).
           // By index, here and below: a page may replace how a list iterates (#907).
           const batch = records ?? [];
-          let flipped = false;
           for (let r = 0; r < batch.length; r += 1) {
-            flipped = latchSensitiveTypeFlip(batch[r] as (typeof batch)[number]) || flipped;
+            latchSensitiveTypeFlip(batch[r] as (typeof batch)[number]);
           }
           // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
           // (an observer hands a real array; the type here is looser only for stand-ins)
-          const swapped = latchSensitiveReplacements(
+          latchSensitiveReplacements(
             batch as Parameters<typeof latchSensitiveReplacements>[0],
           );
           cover?.latched();
@@ -732,15 +733,17 @@ export function createObscuringSource(opts: {
             const added = (batch[r] as (typeof batch)[number]).addedNodes ?? [];
             const count = listLength(added);
             for (let a = 0; a < count; a += 1) {
-              read = shadow.discover(added[a], look) && read;
+              // (what an added node holds is only asked where the answer can still stop the read)
+              read = shadow.discover(added[a], quiet ? look : undefined) && read;
             }
           }
-          // A page on which nothing is known is read no further where the batch brought nothing to mask. (A latch may mark a field
-          // the batch does not name: a swap, one added before the secret one left; a flip, one inside the wrapper that flipped.)
-          if (quiet && read && !came && !flipped && !anyShown(swapped) && !retouched(batch)) {
+          // A page on which nothing is known is read no further where the batch brought nothing to mask. The latches above need no
+          // say: what they mark is collected only as an input, and there is none in such a page unless this batch brought it.
+          if (quiet && read && !came && !retouched(batch)) {
             // (every read of the roots does this; a closed root made while our wrapper is replaced is lost for good)
             shadow.ensure();
             followRoots();
+            opts.onQuiet?.();
             return;
           }
           quiet = false;

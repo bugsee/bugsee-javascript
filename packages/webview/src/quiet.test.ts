@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { anyShown, mayHold, nothingIn, retouched } from './quiet';
+import { mayHold, nothingIn, retouched } from './quiet';
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -49,15 +49,6 @@ describe('retouched', () => {
         { type: 'attributes', target: input },
       ]),
     ).toBe(true);
-  });
-});
-
-describe('anyShown', () => {
-  it('is true for a node in the page or one that cannot be read, false for the rest', () => {
-    expect(anyShown([])).toBe(false);
-    expect(anyShown([el('<input>')])).toBe(false);
-    expect(anyShown([el('<input>'), document.body])).toBe(true);
-    expect(anyShown([unreadable])).toBe(true);
   });
 });
 

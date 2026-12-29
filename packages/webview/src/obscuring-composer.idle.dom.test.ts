@@ -60,3 +60,22 @@ describe('the composer’s idle answer', () => {
     expect(seen.idle?.()).toBe(false);
   });
 });
+
+// A root built outside the page is known before it can be hooked: `shadow.roots()` lists it once its host is in the page,
+// and the batch that brings the host holds nothing to mask.
+describe('a shadow root that comes to the page with nothing to mask', () => {
+  it('hears its frames load from then on', async () => {
+    document.body.innerHTML = '<div id="base"></div>';
+    make();
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    const listen = vi.spyOn(root, 'addEventListener');
+    root.innerHTML = '<p>later</p>';
+    await new Promise((r) => setTimeout(r, 150)); // the sample that follows the new root
+    const loads = () => listen.mock.calls.filter(([type]) => type === 'load').length;
+    expect(loads()).toBe(0);
+    document.getElementById('base')?.append(host);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(loads()).toBe(1);
+  });
+});

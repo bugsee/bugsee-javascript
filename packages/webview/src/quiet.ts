@@ -1,4 +1,4 @@
-import { isConnected, matches, nodeType, queryOne } from './dom-reads';
+import { matches, nodeType, queryOne } from './dom-reads';
 
 // A page on which nothing is known (no field, no marked element, no frame) pays no query for a change that brings none of
 // them. Every selector here reads the element's own tag and attributes, so whatever starts to match one of them is either
@@ -21,20 +21,6 @@ export const retouched = (records: ArrayLike<{ type?: string; target?: unknown }
   for (let r = 0; r < records.length; r += 1) {
     const record = records[r] as { type?: string; target?: unknown };
     if (record.type === 'attributes' && mayHold(record.target)) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/** Is one of these in the page? A field not in the page arrives there as an added node. What cannot be read is. */
-export const anyShown = (nodes: readonly unknown[]): boolean => {
-  for (let n = 0; n < nodes.length; n += 1) {
-    try {
-      if (isConnected(nodes[n]) !== false) {
-        return true;
-      }
-    } catch {
       return true;
     }
   }

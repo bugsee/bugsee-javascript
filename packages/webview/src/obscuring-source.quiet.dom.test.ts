@@ -5,20 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringSource } from './obscuring-source';
 import { createShadowTracker, getShadowTracker, type ShadowTracker } from './shadow-roots';
 
-const core = vi.hoisted(() => ({ swapped: [] as unknown[] }));
-vi.mock('@bugsee/core', async (original) => {
-  const real = await original<typeof import('@bugsee/core')>();
-  return {
-    ...real,
-    latchSensitiveReplacements: (
-      records: Parameters<typeof real.latchSensitiveReplacements>[0],
-    ) => {
-      const found = real.latchSensitiveReplacements(records);
-      return core.swapped.length > 0 ? core.swapped : found;
-    },
-  };
-});
-
 // A page on which nothing is known (no field, no marked element, no frame) pays no query for a change that brings none
 // of them. Every way of getting something to mask must still be seen at once.
 
@@ -38,6 +24,7 @@ const make = (
     idle?: () => boolean;
     onDomChange?: () => void;
     onChange?: () => void;
+    onQuiet?: () => void;
     signature?: () => string;
   } = {},
 ) => {
@@ -55,6 +42,7 @@ const make = (
     ...(options.signature ? { signature: options.signature } : {}),
     onDomChange: domChange,
     ...(options.idle ? { idle: options.idle } : {}),
+    ...(options.onQuiet ? { onQuiet: options.onQuiet } : {}),
     resizeObserver: class {
       observe(target: unknown): void {
         observed.push(target);
@@ -114,24 +102,13 @@ describe('a page on which nothing is known', () => {
     ['a field deep in what is added', '<div><p><input type="tel"></p></div>', ['text']],
     ['a marked element', '<b class="bugsee-hide">x</b>', ['hidden']],
     ['a marked element deep inside', '<div><b class="bugsee-hide">x</b></div>', ['hidden']],
+    ['a field with a plain element after it', '<div><input type="tel"><i></i></div>', ['text']],
   ])('sees %s at once', async (_name, html, types) => {
     const s = await quietPage();
     add(base(), html);
     await tick();
     expect(masked(s.posts)).toEqual(types);
     expect(s.domChange).toHaveBeenCalled();
-  });
-
-  it('looks in full when a swap marked a field, whatever the batch named', async () => {
-    await quietPage();
-    core.swapped = [base()];
-    expect(await queries(() => add(base(), '<i></i>'))).toBeGreaterThan(0);
-    // (a field that is not in the page arrives there as an added node)
-    core.swapped = [document.createElement('input')];
-    add(base(), '<i></i>');
-    await tick();
-    expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
-    core.swapped = [];
   });
 
   it('masks a field inside a wrapper that itself flips away from a secret type', async () => {
@@ -279,7 +256,8 @@ describe('a page on which nothing is known', () => {
     base().setAttribute('class', 'bugsee-hide');
     s.source.snapshot(); // before the batch is delivered
     base().removeAttribute('class');
-    await tick();
+    // the batch brings nothing to mask by now, and is read in full all the same
+    expect(await queries(() => undefined)).toBeGreaterThan(0);
     expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
   });
 
@@ -337,15 +315,77 @@ describe('a page on which nothing is known', () => {
 
   it('is not quiet where the first of two added nodes could not be read', async () => {
     const real = createShadowTracker({ proto: {} });
+    const seen: string[] = [];
     const s = await quietPage({
       shadow: {
         ...real,
-        discover: (node, look) => (node as Element).localName !== 'b' && real.discover(node, look),
+        discover: (node, look) => {
+          seen.push((node as Element).localName);
+          return (node as Element).localName !== 'b' && real.discover(node, look);
+        },
       },
     });
+    seen.length = 0;
     base().append(document.createElement('b'), document.createElement('i'));
     await tick();
     expect(s.domChange).toHaveBeenCalled();
+    expect(seen).toEqual(['b', 'i']); // one that cannot be read does not cost the next its own look
+  });
+
+  it('asks what an added node holds only while the answer can matter', async () => {
+    const real = createShadowTracker({ proto: {} });
+    const looks: boolean[] = [];
+    await quietPage({
+      shadow: {
+        ...real,
+        discover: (node, look) => {
+          looks.push(look !== undefined);
+          return real.discover(node, look);
+        },
+      },
+    });
+    looks.length = 0;
+    add(base(), '<i></i>');
+    await tick();
+    add(base(), '<input type="password">');
+    await tick();
+    add(base(), '<i></i>');
+    await tick();
+    expect(looks).toEqual([true, true, false]);
+  });
+
+  it('tells its owner of a batch it reads no further', async () => {
+    const onQuiet = vi.fn();
+    await quietPage({ onQuiet });
+    onQuiet.mockClear();
+    add(base(), '<i></i>');
+    await tick();
+    expect(onQuiet).toHaveBeenCalledTimes(1);
+    add(base(), '<input type="password">');
+    await tick();
+    expect(onQuiet).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not quiet while the whole frame is masked because the roots could not be read', async () => {
+    const real = createShadowTracker({ proto: {} });
+    let broken = false;
+    const s = await quietPage({
+      shadow: {
+        ...real,
+        roots: () => {
+          if (broken) throw new Error('roots');
+          return real.roots();
+        },
+      },
+    });
+    broken = true;
+    add(base(), '<input type="password">').remove();
+    await tick();
+    expect(masked(s.posts)).toEqual(['text']); // the whole frame
+    broken = false;
+    add(base(), '<i></i>');
+    await tick();
+    expect(masked(s.posts)).toEqual([]);
   });
 
   it('keeps a flip in mind past the records that follow it', async () => {
