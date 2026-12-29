@@ -2,6 +2,7 @@
 // The top composer keeps what may still be painted covered until two frames have followed (#1021).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
+import { FAIL_CLOSED_AREA } from './obscuring-source';
 import { paintTrailFor } from './paint-trail';
 import type { SecureArea } from './protocol';
 import { getShadowTracker } from './shadow-roots';
@@ -464,5 +465,32 @@ describe('a pull before the next paint (#1021)', () => {
     c.composer.snapshot();
     c.composer.stop();
     expect(engine.queue.size).toBe(0);
+  });
+});
+
+// Where #780 and #1021 meet: the mask of a child that cannot be placed lifts when it says it has nothing left, and the screen may still show its field.
+describe('an unplaced <embed> child that goes from a field to nothing (#780, #1021)', () => {
+  const report = (source: unknown, areas: unknown, q: number) => {
+    const event = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, h: 1, n: 'a', q, areas },
+    });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+  };
+
+  it('keeps the whole page covered until two frames have followed, then frees it', () => {
+    document.body.appendChild(document.createElement('embed')).setAttribute('type', 'text/html');
+    const child = { parent: window, closed: false };
+    const c = compose();
+    report(child, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }], 1);
+    expect(c.composer.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    frames();
+    report(child, [], 2);
+    expect(c.pushed.at(-1)).toEqual([FAIL_CLOSED_AREA]);
+    expect(c.composer.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    engine.frame();
+    expect(c.composer.snapshot()).toEqual([FAIL_CLOSED_AREA]); // one frame is not enough
+    engine.frame();
+    expect(c.composer.snapshot()).toEqual([]);
   });
 });
