@@ -995,6 +995,7 @@ function launchCore(
         flushQueuedRows();
         paused = true;
       } else if (command === 'resume') {
+        if (paused) flushQueuedRows(); // what arrived while paused is dropped, as it was when rows were written on arrival
         paused = false;
       } else if (command === 'flush') {
         flushQueuedRows();
@@ -1270,7 +1271,7 @@ function launchCore(
   });
   if (network.resourceTiming !== undefined) {
     const { source } = network.resourceTiming;
-    flushQueuedRows = () => neverThrow(() => source.flushQueued(), options.onError);
+    flushQueuedRows = () => neverThrow(() => source.flushHeld(), options.onError);
     // Bound before the providers' own gates, so what waits is written while they still take it.
     switches.bind('captureNetwork', (on) => {
       if (!on) flushQueuedRows();

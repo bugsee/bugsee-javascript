@@ -3,6 +3,8 @@
 
 /** At most this many resources per run (about 14 ms of a slow phone's main thread). */
 const PER_RUN = 8;
+/** A scheduler that never calls back (a page that swallows its timers) holds no more than this: past it, everything is written. */
+const MAX_QUEUED = 500;
 
 export interface Deferral<T> {
   /** Queue one delivery and plan a run. */
@@ -56,6 +58,7 @@ export function deferredWrites(
     return {
       add(items): void {
         for (const item of items) queue.push(item);
+        if (queue.length > MAX_QUEUED) drain(queue.length);
         plan();
       },
       flush(): void {

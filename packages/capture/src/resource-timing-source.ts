@@ -252,8 +252,6 @@ interface Queued {
 
 interface Held {
   entry: ResourceEntryLike;
-  /** A deferred entry: the time it is judged at (its arrival plus the hold). */
-  at?: number | undefined;
   /** Wall time (the env clock) at which the hold ends: every entry gets the full hold, not the remainder of a batch's. */
   due: number;
 }
@@ -268,8 +266,6 @@ export interface ResourceTimingSource extends InterceptorBase<Record<NetworkStag
    * fire). A URL the failure source already reported is still skipped; nothing else is checked.
    */
   flushHeld(): void;
-  /** Write what is deferred and not yet written, now. Entries waiting out the detector hold stay held. */
-  flushQueued(): void;
 }
 
 class ResourceTimingSourceImpl
@@ -500,12 +496,14 @@ class ResourceTimingSourceImpl
       this.#emit(entry, initiator, at);
       return;
     }
-    this.#pending.push({
-      entry,
-      due: this.#now() + HOLD_MS,
-      ...(at !== undefined ? { at: at + HOLD_MS } : {}),
-    });
-    if (this.#pending.length > MAX_HELD) this.#settle(this.#pending.shift() as Held);
+    // The hold counts from the entry's arrival: a deferred one that has already waited it out is written here, in its place.
+    const due = (at ?? this.#now()) + HOLD_MS;
+    if (at !== undefined && due <= this.#now()) {
+      this.#settle(entry, at);
+      return;
+    }
+    this.#pending.push({ entry, due });
+    if (this.#pending.length > MAX_HELD) this.#settle((this.#pending.shift() as Held).entry);
     this.#arm();
   }
 
@@ -515,20 +513,16 @@ class ResourceTimingSourceImpl
     return claim?.at !== undefined && start >= claim.at - CLAIM_SLACK_MS;
   }
 
-  flushQueued(): void {
-    this.#deferral?.flush();
-  }
-
   flushHeld(): void {
     if (this.#timer !== undefined) {
       this.#env.clearTimer(this.#timer);
       this.#timer = undefined;
     }
-    this.flushQueued(); // first: a failed load among them joins the held ones
+    this.#deferral?.flush(); // first: a failed load among them may join the held ones
     const held = this.#pending;
     this.#pending = [];
     this.#grouped(() => {
-      for (const one of held) this.#settle(one);
+      for (const { entry } of held) this.#settle(entry);
     });
     if (this.#timer !== undefined) {
       this.#env.clearTimer(this.#timer);
@@ -550,12 +544,12 @@ class ResourceTimingSourceImpl
     this.#pending = this.#pending.filter((h) => h.due > now);
     this.#arm();
     this.#grouped(() => {
-      for (const one of held) this.#settle(one);
+      for (const { entry } of held) this.#settle(entry);
     });
   }
 
   /** The end of a hold: written unless the failed-resource source (#492) reported this URL meanwhile. */
-  #settle({ entry, at }: Held): void {
+  #settle(entry: ResourceEntryLike, at?: number): void {
     try {
       const key = keyOf(entry.name as string);
       const claim = this.#claims.get(key);
@@ -586,13 +580,12 @@ class ResourceTimingSourceImpl
       return false;
     }
     if (this.#refilledAt !== undefined) {
-      // an entry judged at an earlier time than the last one (a held one behind a deferred batch) refills nothing
       this.#tokens = MathMin(
         this.#burst,
-        this.#tokens + (MathMax(0, now - this.#refilledAt) / 1000) * this.#rate,
+        this.#tokens + ((now - this.#refilledAt) / 1000) * this.#rate,
       );
     }
-    this.#refilledAt = MathMax(now, this.#refilledAt ?? now);
+    this.#refilledAt = now;
     if (this.#tokens < 1) return false;
     this.#tokens -= 1;
     this.#admitted += ROWS_PER_RESOURCE;

@@ -6764,7 +6764,15 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
 
 // ---- #1044: the page's load waits for no resource row -------------------------------------------------------------------------
 describe('resource rows are written after `load`, in idle time', () => {
-  function page(readyState = 'loading') {
+  function page({
+    readyState = 'loading',
+    setTimeout = () => 0,
+    onError,
+  }: {
+    readyState?: string;
+    setTimeout?: () => number;
+    onError?: (error: unknown) => void;
+  } = {}) {
     const state = { deliver: (..._entries: unknown[]) => {} };
     class PO {
       static supportedEntryTypes = ['resource'];
@@ -6788,7 +6796,7 @@ describe('resource rows are written after `load`, in idle time', () => {
     };
     const win = {
       ...target,
-      setTimeout: () => 0,
+      setTimeout,
       clearTimeout: () => {},
       requestIdleCallback: (cb: () => void) => idles.push(cb),
       cancelIdleCallback: () => {},
@@ -6807,6 +6815,7 @@ describe('resource rows are written after `load`, in idle time', () => {
         controlNonce: 'cn',
         captureNetwork: true,
         captureResourceTiming: true,
+        ...(onError !== undefined ? { onError } : {}),
       }),
     );
     const names = (): string[] =>
@@ -6814,14 +6823,14 @@ describe('resource rows are written after `load`, in idle time', () => {
         .map((e) => (e.p as unknown as { data: { type: string; url: string } }).data)
         .filter((r) => r.type === 'before')
         .map((r) => r.url.split('/').pop() as string);
-    const deliver = (name: string): void =>
+    const deliver = (name: string, responseStatus = 200): void =>
       state.deliver({
         name: `https://cdn.example.com/${name}`,
         initiatorType: 'img',
         startTime: performance.now(),
         duration: 5,
         responseEnd: performance.now() + 5,
-        responseStatus: 200,
+        responseStatus,
       });
     const idle = (): void => {
       for (const run of idles.splice(0)) run();
@@ -6862,9 +6871,43 @@ describe('resource rows are written after `load`, in idle time', () => {
   ] as const)('writes what waits at once on %s', async (_what, trigger) => {
     const p = page();
     p.deliver('a.png');
+    p.deliver('hidden-status.png', 0); // held for the failed-load detector: written too
     expect(p.names()).toEqual([]);
     trigger(p);
-    await vi.waitFor(() => expect(p.names()).toEqual(['a.png']));
+    await vi.waitFor(() => expect(p.names()).toEqual(['a.png', 'hidden-status.png'])); // a report waits one task
+  });
+
+  it('writes on arrival, and reports it, where the page’s timers throw', () => {
+    const errors: unknown[] = [];
+    const p = page({
+      setTimeout: () => {
+        throw new Error('no timers');
+      },
+      onError: (error) => errors.push(error),
+    });
+    p.deliver('a.png');
+    expect(p.names()).toEqual(['a.png']);
+    expect(errors).toContainEqual(new Error('no timers')); // beside the fake document's own masking probe error
+  });
+
+  it('a resource that arrives while paused is not posted after resume', () => {
+    const p = page();
+    p.control({ command: 'pause' });
+    p.deliver('paused.png');
+    p.control({ command: 'resume' });
+    p.fire('load');
+    p.idle();
+    expect(p.names()).toEqual([]);
+  });
+
+  it('a report crosses after the rows that waited', () => {
+    const p = page();
+    p.deliver('a.png');
+    void p.client.logException(new Error('x'));
+    return vi.waitFor(() => {
+      const after = unbatched(p.fake.msgs()).map((m) => (m.k === 'entry' ? m.t : m.k));
+      expect(after.indexOf('crash')).toBeGreaterThan(after.lastIndexOf('network'));
+    });
   });
 
   it('a document that becomes visible, or a switch that stays on, writes nothing early', () => {

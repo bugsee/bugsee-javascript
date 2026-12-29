@@ -7,7 +7,7 @@ function fake(readyState = 'loading', idle = true) {
   const listeners: Listener[] = [];
   const timers: Array<{ cb: () => void; ms: number; cleared: boolean }> = [];
   const idles: Array<{ cb: () => void; cancelled: boolean }> = [];
-  const document = { readyState };
+  const document = { readyState, visibilityState: 'visible' };
   const window = {
     addEventListener: (type: string, listener: Listener) => {
       if (type === 'load') listeners.push(listener);
@@ -132,5 +132,57 @@ describe('createAfterLoadScheduler', () => {
     }) as never;
     f.schedule(() => {});
     expect(asked).toEqual([{ timeout: 500 }]);
+  });
+
+  it('runs at once in a hidden document: it may be gone before any task', () => {
+    const f = fake();
+    f.document.visibilityState = 'hidden';
+    const c = counter();
+    f.schedule(c.run)();
+    expect(c.count()).toBe(1);
+    expect(f.listeners).toHaveLength(0);
+  });
+
+  it.each([
+    null,
+    'x',
+  ])('uses a timer task where the page has put %j in requestIdleCallback', (value) => {
+    const f = fake('complete');
+    f.window.requestIdleCallback = value as never;
+    const c = counter();
+    f.schedule(c.run);
+    f.timer(0);
+    expect(c.count()).toBe(1);
+  });
+
+  it('runs from `load` itself when the page’s idle callback or clearTimeout throws, and throws nothing', () => {
+    const f = fake();
+    f.window.requestIdleCallback = (() => {
+      throw new Error('idle');
+    }) as never;
+    f.window.clearTimeout = () => {
+      throw new Error('clear');
+    };
+    const c = counter();
+    f.schedule(c.run);
+    expect(() => f.load()).not.toThrow();
+    expect(c.count()).toBe(1);
+  });
+
+  it('a cancel that the page makes throw stops nothing', () => {
+    const f = fake('complete');
+    f.window.cancelIdleCallback = () => {
+      throw new Error('cancel');
+    };
+    expect(f.schedule(() => {})).not.toThrow();
+  });
+
+  it('leaves no `load` listener behind when the page’s setTimeout throws', () => {
+    const f = fake();
+    f.window.setTimeout = () => {
+      throw new Error('timer');
+    };
+    expect(() => f.schedule(() => {})).toThrow('timer');
+    expect(f.listeners).toHaveLength(0);
   });
 });

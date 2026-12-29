@@ -17,17 +17,22 @@ const IDLE_TIMEOUT_MS = 500;
 
 /**
  * A scheduler for one `run` at a time: it calls `run` in its own task once the document has loaded (or the fallback has passed), in
- * idle time where the engine has it. Returns a cancel. Throws what the window's own members throw.
+ * idle time where the engine has it; in a hidden document, at once. Returns a cancel, which never throws. Scheduling throws what
+ * the window's own members throw; later, a member that throws makes the run happen at once: nothing is thrown into the page.
  */
 export function createAfterLoadScheduler(
   window: AfterLoadWindow,
-  document: { readonly readyState?: string } | undefined,
+  document: { readonly readyState?: string; readonly visibilityState?: string } | undefined,
 ): (run: () => void) => () => void {
   let loaded = false;
   return (run) => {
+    if (document?.visibilityState === 'hidden') {
+      run(); // no load and no idle time may be left to it
+      return () => {};
+    }
     let cancel: (() => void) | undefined;
     const inIdleTime = (): void => {
-      if (window.requestIdleCallback !== undefined) {
+      if (typeof window.requestIdleCallback === 'function') {
         const handle = window.requestIdleCallback(run, { timeout: IDLE_TIMEOUT_MS }) as never;
         cancel = () => window.cancelIdleCallback?.(handle);
       } else {
@@ -44,14 +49,29 @@ export function createAfterLoadScheduler(
         window.clearTimeout(timer as never);
       };
       const ready = (): void => {
-        stopWaiting();
         loaded = true;
-        inIdleTime();
+        try {
+          stopWaiting();
+          inIdleTime();
+        } catch {
+          run();
+        }
       };
       window.addEventListener('load', ready);
-      timer = window.setTimeout(ready, LOAD_FALLBACK_MS);
+      try {
+        timer = window.setTimeout(ready, LOAD_FALLBACK_MS);
+      } catch (error) {
+        window.removeEventListener('load', ready);
+        throw error;
+      }
       cancel = stopWaiting;
     }
-    return () => cancel?.();
+    return () => {
+      try {
+        cancel?.();
+      } catch {
+        /* the page's own member: the run it leaves behind finds nothing to do */
+      }
+    };
   };
 }

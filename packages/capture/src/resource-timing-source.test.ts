@@ -1391,18 +1391,6 @@ describe('deferred writing (`defer`)', () => {
     expect(t.pending()).toHaveLength(1); // it plans again afterwards
   });
 
-  it('flushQueued writes the queue at once and leaves a held failure to its hold', () => {
-    const t = deferred();
-    t.push(...many(20), entry({ name: 'https://cdn.example.com/bad.png', responseStatus: 404 }));
-    t.source.flushQueued();
-    expect(t.urls()).toHaveLength(20);
-    expect(t.pending()).toHaveLength(0);
-    t.fire();
-    expect(t.urls()).toHaveLength(21);
-    t.source.flushQueued(); // nothing queued: a no-op
-    expect(t.urls()).toHaveLength(21);
-  });
-
   it('a failed load found by a deferred run is still held for the resource-error source', () => {
     const t = deferred();
     t.push(entry({ responseStatus: 404 }));
@@ -1415,22 +1403,27 @@ describe('deferred writing (`defer`)', () => {
   it('judges a held failure as of its arrival too, however late it settles', () => {
     const t = deferred({ recordingWindowMs: 60_000 });
     t.push(entry({ responseStatus: 404 }));
-    t.drain(120_000);
-    t.fire();
+    t.drain(120_000); // its hold is long over: written by the run itself, no timer
     expect(t.rows).toHaveLength(2);
   });
 
-  it('a held entry judged at an earlier time than the last admitted one takes no tokens back and gives none', () => {
+  it('writes a failure whose hold is over in its own place, and admits as an immediate source does', () => {
     const t = deferred({ burst: 2, ratePerSecond: 1 });
     t.push(entry({ name: 'https://cdn.example.com/held.png', responseStatus: 404 }));
     t.state.perfNow += 10_000;
     t.state.clock += 10_000;
     t.push(entry({ name: 'https://cdn.example.com/ok.png' }));
-    t.drain();
-    t.fire(); // the held one settles, judged 100 ms after its arrival
-    t.push(entry({ name: 'https://cdn.example.com/over.png' })); // the two tokens are spent
-    t.drain();
-    expect(t.urls()).toEqual(['ok.png', 'held.png']);
+    t.push(entry({ name: 'https://cdn.example.com/over.png' }));
+    t.source.flushHeld();
+    expect(t.urls()).toEqual(['held.png', 'ok.png', 'over.png']);
+  });
+
+  it('holds a failure that has waited less than the hold for the rest of it, counted from its arrival', () => {
+    const t = deferred();
+    t.push(entry({ responseStatus: 404 }));
+    t.step(60);
+    expect(t.rows).toEqual([]);
+    expect(t.state.timers.at(-1)?.ms).toBe(40);
   });
 
   it('what was queued when the source stopped is not written when it starts again', () => {
@@ -1469,6 +1462,14 @@ describe('deferred writing (`defer`)', () => {
     expect(t.pending()).toHaveLength(0);
     t.source.flushHeld();
     expect(t.rows).toEqual([]);
+  });
+
+  it('writes everything once more than 500 wait for a run that does not come', () => {
+    const t = deferred({ burst: 1_000 });
+    t.push(...many(500));
+    expect(t.rows).toEqual([]);
+    t.push(entry());
+    expect(t.rows).toHaveLength(1_002);
   });
 
   it('writes at once when the scheduler itself throws, and reports it', () => {

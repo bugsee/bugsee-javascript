@@ -72,11 +72,11 @@ describe.each(ENGINES)('shipped script, resource rows - real $name', (engine) =>
       if (script !== undefined) {
         return route.fulfill({ contentType: 'text/javascript', body: script });
       }
-      // CSS backgrounds: no element can report their failure, so no row waits for one (WebKit hides the status, and an `img`'s row
-      // would be held for it whether or not the writing is deferred).
-      const images = Array.from(
-        { length: IMAGES },
-        (_, i) => `<i style="display:block;height:2px;background-image:url(/img/${i}.png)"></i>`,
+      // Half `img` elements, whose rows wait for the failed-load detector where the status is hidden (WebKit), half CSS backgrounds.
+      const images = Array.from({ length: IMAGES }, (_, i) =>
+        i % 2 === 0
+          ? `<img src="/img/${i}.png">`
+          : `<i style="display:block;height:2px;background-image:url(/img/${i}.png)"></i>`,
       );
       if (hangs) images.push('<img src="/never">');
       return route.fulfill({
@@ -89,7 +89,8 @@ describe.each(ENGINES)('shipped script, resource rows - real $name', (engine) =>
     await page.goto('http://app.test/', { waitUntil: hangs ? 'domcontentloaded' : 'load' });
     await page.waitForFunction(
       (n) =>
-        performance.getEntriesByType('resource').filter((e) => e.name.includes('/img/')).length === n,
+        performance.getEntriesByType('resource').filter((e) => e.name.includes('/img/')).length ===
+        n,
       IMAGES,
     );
     return page;
