@@ -3602,6 +3602,43 @@ describe('a batch that takes nothing away leaves the books as entering each node
     expect(rememberedReplacementCount()).toBeLessThan(1150); // and the books are back within their bounds
   });
 
+  it('a nested call during the reads does not count the adds that are not in the books yet', () => {
+    const [parent, other] = [div(), div()];
+    const inner = input({ type: 'text' });
+    const wrapper = div(inner);
+    latchSensitiveReplacements([addition(parent, wrapper)]); // the oldest holder
+    latchSensitiveReplacements([addition(other, ...Array.from({ length: 255 }, () => input()))]); // at the bound
+    const meddler = div(input());
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => ({});
+      latchSensitiveReplacements([addition(other, div())]); // trims the books as they are
+      latchSensitiveReplacements([removal(parent, secret())]);
+      return {};
+    }) as never;
+    latchSensitiveReplacements([addition(other, div(input()), meddler)]);
+    expect(isLatchedSensitiveInput(inner)).toBe(true);
+  });
+
+  it('a batch a nested call turns into a match is entered whatever a page did to array iteration', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const meddler = div();
+    const iterator = Array.prototype[Symbol.iterator];
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([removal(parent, secret())]);
+      Array.prototype[Symbol.iterator] = function* () {} as never;
+      return null;
+    }) as never;
+    try {
+      latchSensitiveReplacements([addition(parent, next, meddler)]);
+    } finally {
+      Array.prototype[Symbol.iterator] = iterator;
+    }
+    // both adds, the parent that lost and the field it lost
+    expect(rememberedReplacementCount()).toBe(4);
+  });
+
   it('a record that throws leaves what was read before it in the books', () => {
     const parent = div();
     const next = input({ type: 'text' });

@@ -783,6 +783,14 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
     entry.out = seen.has(entry.node);
     seen.add(entry.node);
   }
+  // Every read of a node first, the books after: a page's own method may call back in here, and that call must find the books
+  // and their counts as they were, with none of this batch half in them.
+  for (let i = 0; i < listed.length; i += 1) {
+    const entry = listed[i] as Added;
+    if (entry.out !== true) {
+      entry.holds = mem.adds.get(entry.node)?.holds ?? holdsInput(entry.node);
+    }
+  }
   const arriving: Added[] = [];
   for (let i = 0; i < listed.length; i += 1) {
     const entry = listed[i] as Added;
@@ -792,7 +800,6 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
     const known = mem.adds.get(entry.node);
     if (known === undefined) {
       mem.evicted.delete(entry.node); // added again after the cap pushed it out: a new entry, one place in the books
-      entry.holds = holdsInput(entry.node);
       if (entry.holds) {
         mem.holderCount += 1;
       } else {
@@ -812,7 +819,8 @@ const enterListed = (mem: Memory, listed: readonly Added[], now: number): void =
     return;
   }
   // page code run by one of the reads above called in here and took a secret away: this batch is matched after all
-  for (const entry of arriving) {
+  for (let i = 0; i < arriving.length; i += 1) {
+    const entry = arriving[i] as Added; // by index: a page may replace how an array iterates (#907)
     mem.adds.set(entry.node, entry);
   }
   matchAdds(mem, now);
