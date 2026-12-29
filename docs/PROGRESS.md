@@ -12,7 +12,7 @@ Candidate 4 is built from `486a48545` (main up to #993). **Everything merged aft
 
 ## 2026-12-29 — where the WebView switch stands
 
-The goal is page speed close to today's mobile scripts. In work: a single search of the page. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
+The goal is page speed close to today's mobile scripts. No speed change is in work: `main` at `127418f4c` is being measured on an Android phone against today's script, and the decision on speed, the old/new masking comparison and candidate 5 follow after that. Dropped on 2026-12-29: a single search of the page (#1055, closed) and the latch's batch entry (#1062), which gain only on very large pages and add code to the path that decides what is masked (the single search: about 47 ms of DOMContentLoaded there in desktop Chromium at 6x, nothing measurable on a small page or one with 5 iframes). Compile hints, tried two ways, gave no measurable gain and were dropped too. Candidate 4 (the entry above) has none of the changes listed as merged after it.
 
 ## 2026-12-29 — webview: a field briefly moved during two pulls is covered again (#1061, PR #1065)
 
