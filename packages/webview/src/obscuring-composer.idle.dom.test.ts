@@ -42,14 +42,13 @@ describe('the composer’s idle answer', () => {
   });
 
   it('is not idle once a child has reported', () => {
+    const listen = vi.spyOn(window, 'addEventListener');
     make();
-    const frame = document.body.appendChild(document.createElement('iframe'));
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: { __bugsee_secure_bubble: 1, areas: [] },
-        source: frame.contentWindow,
-      }),
-    );
+    const onMessage = listen.mock.calls.find(([type]) => type === 'message')?.[1] as (
+      event: unknown,
+    ) => void;
+    // a direct child of this window, with no frame element the page could show for it
+    onMessage({ data: { __bugsee_secure_bubble: 1, areas: [] }, source: { parent: window } });
     expect(seen.idle?.()).toBe(false);
   });
 

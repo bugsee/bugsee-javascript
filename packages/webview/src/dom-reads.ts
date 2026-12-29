@@ -71,6 +71,7 @@ const IFRAME = 'HTMLIFrameElement';
 export const frameWindow = pin('contentWindow', IFRAME);
 export const frameDocument = pin('contentDocument', IFRAME);
 export const isConnected = pin('isConnected', 'Node');
+export const nodeType = pin('nodeType', 'Node');
 export const deref = pin('deref', 'WeakRef');
 export const setHas = pin('has', 'Set');
 export const readyState = pin('readyState', 'Document');
