@@ -1264,6 +1264,8 @@ describe('launch (webview)', () => {
             .mockReturnValue('00000000-0000-4000-8000-000000000000');
           try {
             const { global } = lateGlobal();
+            // the drain answer of the INJECTED script, as a host receives it
+            vi.stubGlobal('__BUGSEE_INJECTED_WEBVIEW__', true);
             track(
               'tok',
               baseOptions({

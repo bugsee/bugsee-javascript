@@ -68,6 +68,10 @@ Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Eac
 | system events | `captureSystemEvents` | `com.bugsee.option.capture.system-events` | `events.system` |
 | view hierarchy | not supported | | The WebView streams no `viewtree`. A host leaves its view-hierarchy option inert for a WebView |
 
+### What the injected script leaves out
+
+The single-string scripts that ship inside the native SDKs are leaner than the npm package: `bugsee-webview.iife.js` has **no system traces** (`traces.system`), **no `url` trace**, **no system events** (`events.system`) and **no HTTP-error detection**. Its `hello` `caps` lists neither `traces.system` nor `events.system`, and `setRoute` / `setView` are accepted and write nothing. The options for these features are still accepted, in `launch` and in `control.config.capture`, and `config.hostOwnedTraces` is still accepted in the reply: `false` or absent does nothing and says nothing, while asking for one (`captureSystemTraces`, `captureSystemEvents`, `detectHttpErrors`, `captureUrl`, `captureUserIdle` set to `true` or a `urlSanitizer` function, or a switch turned on over `control`) is reported through `onError` once and ignored. A host that needs them builds its own single-string script from the npm package's `launch` (without the `__BUGSEE_INJECTED_WEBVIEW__` define) and injects that in place of the shipped file; a page cannot add them to a running injected copy. The npm package and `@bugsee/browser` are unchanged. What this README says about these features applies to the npm package only.
+
 ### Switching a source at runtime (`control.config.capture`)
 
 A host changes these switches after the page has loaded (an option changed, a per-WebView override set by a wrapper) by sending a `control` message whose `config` carries a `capture` map, keyed by the launch option names:
@@ -175,7 +179,7 @@ launch(appToken, { limitDetectedReports: false }); // detected reports are not l
 
 ## The `url` trace
 
-The WebView writes the embedded page's sanitized address as the `url` trace, exactly as `@bugsee/browser` does (see its README): on by default, `captureUrl: false` turns it off, `urlSanitizer` is your own hook run after the default. The sanitizer rules, limits and the hook contract are the browser package's (see its README).
+Not in the injected script (see "What the injected script leaves out"). The npm package's WebView writes the embedded page's sanitized address as the `url` trace, exactly as `@bugsee/browser` does (see its README): on by default, `captureUrl: false` turns it off, `urlSanitizer` is your own hook run after the default. The sanitizer rules, limits and the hook contract are the browser package's (see its README).
 
 ## License
 

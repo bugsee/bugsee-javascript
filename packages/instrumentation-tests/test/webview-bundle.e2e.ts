@@ -175,7 +175,7 @@ const KB = 1024;
 // +2.1 KB raw / +0.85 gzip in each script), #962 (about +1.1 KB full, +0.2 frame), #964 and the second latch fix.) Measured with #959 on main
 // 025886c82: full 357,751 B raw / 124,972 B gzip, frame 109,661 / 40,022. Limits: full 356 KiB raw (364,544 B), gzip 126 KiB (129,024 B); frame
 // 112 KiB raw (114,688 B), gzip 42 KiB (43,008 B). When candidate 3 is built, these go down to what it measures plus 2 KiB.
-const GZIP_BUDGET = 127 * KB; // (2026-12-29, #1021 part A: see above RAW_BUDGET) // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (#863: see the dated entry above RAW_BUDGET) // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26), to 109 by the #838/#840 merge-with-#831 entry (2026-12-26) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
+const GZIP_BUDGET = 104 * KB; // (2026-12-29, #1044: see above RAW_BUDGET) // (2026-12-29, #1021 part A: see above RAW_BUDGET) // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (#863: see the dated entry above RAW_BUDGET) // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26), to 109 by the #838/#840 merge-with-#831 entry (2026-12-26) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -347,7 +347,9 @@ const GZIP_BUDGET = 127 * KB; // (2026-12-29, #1021 part A: see above RAW_BUDGET
 // (2026-12-29, #1021 part A, what may still be painted stays masked; on main b7fb4f3c0) the full script goes from 365,037 to 367,924 B
 // raw (+2,887, gzip 128,550 to 129,635, +1,085; approved up to +3.6 KB / +1.45 KB; the frame scripts carry no trail, +179 B for the
 // two-frame helper): full raw 357 to 360 KiB (368,640 B).
-const RAW_BUDGET = 360 * KB; // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, built-ins replaced before load: see above RAW_BUDGET) // (2026-12-27, #913: see above) // (2026-12-26, #831, switch-beta policy: measured + ~2 KiB headroom) measured 311,3xx B raw; 306 KiB is 313,344 B // (2026-12-26, #831, after merging #828 part 2 / main aec566050: 311,313 B raw / 107,843 B gzip against 300,697 / 103,497 on main; 305 KiB is 312,320 B) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
+// (2026-12-29, #1044) LOWERED, raw 360 to 288 KiB and gzip 127 to 104 KiB: the injected full script no longer carries system traces, the
+// url trace, system events or HTTP-error detection. 287,804 B raw / 103,629 B gzip measured (7,108 B and 2,867 B of headroom).
+const RAW_BUDGET = 288 * KB; // (2026-12-28, #959 and what follows: see above GZIP_BUDGET) // (2026-12-28, built-ins replaced before load: see above RAW_BUDGET) // (2026-12-27, #913: see above) // (2026-12-26, #831, switch-beta policy: measured + ~2 KiB headroom) measured 311,3xx B raw; 306 KiB is 313,344 B // (2026-12-26, #831, after merging #828 part 2 / main aec566050: 311,313 B raw / 107,843 B gzip against 300,697 / 103,497 on main; 305 KiB is 312,320 B) // (2026-12-27, #859 merged with main 4b26683d9 / #867, measured on the merge) full 334,114 B raw / 116,247 B gzip, frame 91,747 B raw / 33,184 B gzip (main alone 332,421 / 115,553 and 91,181 / 32,913: +1,693 / +694 and +566 / +271); headroom per policy: full raw 327 to 328 KiB (335,872 B, 1,758 B), full gzip 114 to 115 KiB (117,760 B, 1,513 B), frame raw 91 to 92 KiB (94,208 B, 2,461 B), frame gzip stays 34 KiB (34,816 B, 1,632 B)
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
@@ -559,4 +561,62 @@ describe('the injected script carries no code for paths a WebView never takes (#
       rmSync(outDir, { recursive: true, force: true });
     }
   }, 180_000);
+});
+
+describe('the injected script leaves out system traces, system events and HTTP-error detection (#1044)', () => {
+  let outDir = '';
+  let shipped: Shipped;
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-lean-'));
+    shipped = await buildShipped(outDir);
+  }, 120_000);
+  afterAll(() => {
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  it('has none of their modules', () => {
+    expect(shipped.inputs.length).toBeGreaterThan(50);
+    expect(shipped.inputs.filter((path) => /[\\/]src[\\/]client\.ts$/.test(path))).toHaveLength(1);
+    expect(
+      shipped.inputs.filter((path) =>
+        /trackers[\\/]src[\\/](browser[\\/][a-z-]+-tracker|tracker-registry)|(browser|capture)[\\/]src[\\/](trace-producers?|url-producer|navigation-source|system-traces-provider|screen-producer|system-events|system-events-provider|http-error-provider)\.ts$/.test(
+          path,
+        ),
+      ),
+    ).toEqual([]);
+    expect(shipped.code).not.toMatch(/process_started|main_thread_lag_ms|pushState/);
+  });
+
+  it('declares neither stream in `hello`, and says so once to a launch that asks', () => {
+    const posted: string[] = [];
+    const errors: string[] = [];
+    const sandbox: Record<string, unknown> = {
+      console: { ...console },
+      BugseeBridge: { post: (raw: string) => posted.push(raw) },
+      performance,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {},
+    };
+    sandbox.globalThis = sandbox;
+    createContext(sandbox);
+    runInContext(shipped.code, sandbox);
+    const api = sandbox.BugseeWebView as {
+      launch(token: string, options: object): { stop(): Promise<unknown> };
+    };
+    const client = api.launch('tok', {
+      captureSystemEvents: true,
+      captureNetwork: false,
+      onError: (error: Error) => errors.push(error.message),
+    });
+    const hello = JSON.parse(posted[0] as string) as { k: string; caps: string[] };
+    expect(hello.k).toBe('hello');
+    expect(hello.caps).toContain('log');
+    expect(hello.caps.filter((cap) => cap.endsWith('.system'))).toEqual([]);
+    expect(errors.filter((message) => message.includes('does not include'))).toEqual([
+      'Bugsee: the injected WebView script does not include captureSystemEvents; ignored.',
+    ]);
+    return client.stop();
+  });
 });

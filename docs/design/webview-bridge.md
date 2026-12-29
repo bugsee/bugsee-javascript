@@ -201,6 +201,8 @@ the **byte-identical `p`** (`JSON.stringify({source, report})`). **They are ONE 
 | `profile` | native (JS CPU profile) | deferred |
 | `replay` / `screenshot` / `attachment` | native owns frames | deferred |
 
+The injected single-string script sends no `traces.system` or `events.system` and detects no HTTP errors (#1044; see the WebView README, "What the injected script leaves out"). Where this document describes them, it means the npm package.
+
 **Binary user attachments in a `crash`/report payload.** JSON cannot carry bytes, so a `userAttachments[]` (and
 any SDK `attachments[]`) element whose data is binary is sent as `{ ..., "data": "", "dataBase64": "<base64>" }`;
 string data stays in `data`. A native receiver that wants the bytes must decode `dataBase64` (standard base64);
