@@ -67,6 +67,9 @@ updates:
       # @bugsee/nuxt declares `@nuxt/kit >= 3`; the dev copy is what proves the v3 path.
       - dependency-name: '@nuxt/kit'
         update-types: ['version-update:semver-major']
+      # Nuxt 5 is an alpha with its own harness (`nuxt5-e2e`); drop this once Nuxt 5 is stable.
+      - dependency-name: 'nuxt'
+        update-types: ['version-update:semver-major']
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
       - dependency-name: 'next'
