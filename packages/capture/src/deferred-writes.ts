@@ -67,16 +67,18 @@ export function deferredWrites(
     const everything = (): boolean => true;
     /** One run's share: always one resource, more while the run is short and the page stays idle. */
     const share = (budget: RunBudget | undefined): ((taken: number) => boolean) => {
-      if (budget?.all === true) return everything;
       let start: number | undefined;
+      let timedOut = false;
       try {
+        if (budget?.all === true) return everything;
+        timedOut = budget?.didTimeout === true;
         start = now();
       } catch {
-        // no clock: one resource per run
+        // no clock, or the page's own deadline: one resource per run
       }
       return (taken) => {
         if (taken === 0) return true;
-        if (taken >= PER_RUN || start === undefined || budget?.didTimeout === true) return false;
+        if (taken >= PER_RUN || start === undefined || timedOut) return false;
         try {
           if (budget?.timeRemaining !== undefined && !(budget.timeRemaining() > IDLE_LEFT_MS)) {
             return false;
@@ -93,11 +95,14 @@ export function deferredWrites(
       const mine: { cancel?: () => void } = {};
       planned = mine;
       try {
+        let atOnce = true;
         mine.cancel = schedule((budget) => {
           planned = undefined;
-          drain(share(budget));
+          // a scheduler that calls back inside its own call defers nothing: everything is written, rather than one run nested in another
+          drain(atOnce ? everything : share(budget));
           plan();
         });
+        atOnce = false;
       } catch (error) {
         planned = undefined;
         onError?.(error);

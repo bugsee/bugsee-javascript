@@ -109,4 +109,38 @@ describe('deferredWrites: how much one run writes', () => {
     vi.stubGlobal('performance', undefined);
     expect(queue({ clock: false }).run()).toBe(1);
   });
+
+  it.each([
+    'all',
+    'didTimeout',
+  ])('a deadline whose `%s` throws ends the run after the first', (name) => {
+    const q = queue();
+    const budget = Object.defineProperty({}, name, {
+      get: () => {
+        throw new Error('replaced');
+      },
+    }) as RunBudget;
+    expect(q.run(budget)).toBe(1);
+    expect(q.planned).toHaveLength(1);
+  });
+
+  it('writes everything in one batch, without recursing, where the scheduler calls back at once', () => {
+    const runs: number[] = [];
+    let depth = 0;
+    let deepest = 0;
+    const defer = deferredWrites((run) => {
+      depth += 1;
+      deepest = Math.max(deepest, depth);
+      run({ didTimeout: true });
+      depth -= 1;
+      return () => {};
+    });
+    defer<number>((next) => {
+      let n = 0;
+      while (next() !== undefined) n += 1;
+      runs.push(n);
+    }).add(Array.from({ length: 500 }, (_, i) => i));
+    expect(runs).toEqual([500]);
+    expect(deepest).toBe(1);
+  });
 });

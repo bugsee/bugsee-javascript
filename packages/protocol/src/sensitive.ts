@@ -212,8 +212,9 @@ export const SENSITIVE_URL_KEYS: ReadonlySet<string> = new Set([
  * `status`, `country`, `lang`, `zip`, `promo`, `coupon`, `referral`, `error`, `tracking`, `phone` (a dialing code).
  *
  * Overlaps with {@link SENSITIVE_KEY_SUBSTRINGS} (`secret`, `api`, `private`, `auth`, `otp`) are not repeated.
+ *
+ * The two lists and the pattern are exported for the pattern's test only.
  */
-/** Exported, with the pattern, for its test only. */
 export const SECRET_KEY_WORDS = [
   'access',
   'account',
