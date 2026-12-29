@@ -20,6 +20,11 @@ const rec = (type: StoredEntry['type'], serialized: string, timestamp = 1000): S
 afterEach(() => vi.restoreAllMocks());
 
 describe('createHostBridgeCaptureStore', () => {
+  it('asks for no tick: native owns the rolling window', () => {
+    const bridge = { postEntry: () => {} } as never;
+    expect(createHostBridgeCaptureStore({ bridge }).needsTick).toBe(false);
+  });
+
   it('streams each added record as an entry envelope (type/seq/ts/payload), seq monotonic', () => {
     const { bridge, msgs } = recordingBridge();
     const store = createHostBridgeCaptureStore({ bridge, now: () => 5, timeOrigin: 900 });

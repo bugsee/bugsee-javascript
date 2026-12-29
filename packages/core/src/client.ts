@@ -3929,30 +3929,32 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // moment instead of landing in the middle of an interaction. One is queued at a time (a starved queue must not pile them
       // up), and one that outlives this launch is dropped (the store is no longer ours to tick).
       let tickQueued = false;
-      tickTimer = scheduler.setInterval(() => {
-        // A scheduler that could not cancel this interval at stop() still fires it: the store is no longer ours to tick.
-        if (mine !== generation) {
-          return;
-        }
-        if (scheduler.postBackground === undefined) {
-          runTick();
-        } else if (!tickQueued) {
-          tickQueued = true;
-          try {
-            scheduler.postBackground(() => {
-              tickQueued = false;
-              if (mine === generation) {
-                runTick();
-              }
-            });
-          } catch (error) {
-            // A custom scheduler that cannot defer: tell the host, run the tick here (it must never throw out of the timer, nor stop).
-            tickQueued = false;
-            onError(error);
-            runTick();
+      if (captureStore.needsTick !== false) {
+        tickTimer = scheduler.setInterval(() => {
+          // A scheduler that could not cancel this interval at stop() still fires it: the store is no longer ours to tick.
+          if (mine !== generation) {
+            return;
           }
-        }
-      }, tickIntervalMs);
+          if (scheduler.postBackground === undefined) {
+            runTick();
+          } else if (!tickQueued) {
+            tickQueued = true;
+            try {
+              scheduler.postBackground(() => {
+                tickQueued = false;
+                if (mine === generation) {
+                  runTick();
+                }
+              });
+            } catch (error) {
+              // A custom scheduler that cannot defer: tell the host, run the tick here (it must never throw out of the timer, nor stop).
+              tickQueued = false;
+              onError(error);
+              runTick();
+            }
+          }
+        }, tickIntervalMs);
+      }
       launching = false;
       lifecycle.emit(LifecycleEvents.Launched);
       if (blackoutStartedOwed) {

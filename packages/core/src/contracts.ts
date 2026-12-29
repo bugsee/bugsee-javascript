@@ -115,6 +115,11 @@ export interface CaptureStore {
    */
   tick(nowMs: number): void;
   /**
+   * `false` on a store that keeps nothing to rotate or evict: the Client then starts no tick interval for it, so an idle page is
+   * not woken every second. Absent (every other store) = ticked as usual. Read at each launch.
+   */
+  readonly needsTick?: false;
+  /**
    * Freeze the current in-window records into a snapshot for export; the live store keeps rolling.
    *
    * `options.owner` scopes the snapshot to ONE tenant. Stores that do not partition may ignore it; the

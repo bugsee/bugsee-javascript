@@ -614,7 +614,7 @@ describe('every boolean launch option has an explicit, tested fail direction', {
     },
   };
   /** Object-typed properties that are injected SEAMS / test doubles, not option bags. */
-  const NOT_BAGS = new Set(['document', 'deviceIdEnv', 'cpuProfiler', 'process']);
+  const NOT_BAGS = new Set(['captureStore', 'document', 'deviceIdEnv', 'cpuProfiler', 'process']);
 
   it('every boolean inside an option bag is classified in NESTED and its read is pinned in the source', () => {
     const unclassified = new Set<string>();
