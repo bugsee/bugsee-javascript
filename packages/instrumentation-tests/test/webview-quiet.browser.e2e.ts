@@ -85,6 +85,16 @@ const DRIVER = `(() => {
     return out;
   };
   window.__quiet = {
+    /** Does a change that brings nothing to mask cost no query now? */
+    async quiet() {
+      const before = window.__queries;
+      const probe = document.createElement('i');
+      document.body.append(probe);
+      await Promise.resolve(); // the script's observer was queued first
+      const read = window.__queries !== before;
+      probe.remove();
+      return !read;
+    },
     seed(n) { state = n * 7919 + 1; },
     change,
     reopen() { document.open(); document.write('<!doctype html><body style="margin:0">'); document.close(); roots.length = 0; made.length = 0; },
@@ -123,11 +133,18 @@ describe.each(ENGINES)('what native holds after any change - real $name', (engin
 
   it('covers every area a full query finds', async () => {
     let compared = 0;
+    let quiet = 0;
     for (let seed = 1; seed <= SEEDS; seed += 1) {
       const page = await browser.newPage();
       // Native: one pull for each `secure` message.
       await page.addInitScript({
         content: `if (window === window.top) {
+          // counted before the script loads, so the query it keeps is the counting one
+          window.__queries = 0;
+          for (const proto of [Document.prototype, DocumentFragment.prototype]) {
+            const query = proto.querySelectorAll;
+            proto.querySelectorAll = function (s) { window.__queries += 1; return query.call(this, s); };
+          }
           window.BugseeBridge = { post: (s) => { if (s.indexOf('"k":"secure"') >= 0) setTimeout(() => { window.__view = window.__bugsee_bridge.snapshot(); }, 0); } };
           ${full.code};
           BugseeWebView.launch('app-token', { transport: 'android', controlNonce: 'quiet-control-nonce', captureNonce: 'quiet-capture-nonce', captureNetwork: false });
@@ -158,6 +175,11 @@ describe.each(ENGINES)('what native holds after any change - real $name', (engin
         await expect
           .poll(bare, { timeout: 200, interval: 10, message: `seed ${seed}, step ${step}` })
           .toEqual([]);
+        quiet += (await page.evaluate(() =>
+          (window as unknown as { __quiet: { quiet(): Promise<boolean> } }).__quiet.quiet(),
+        ))
+          ? 1
+          : 0;
         compared += await page.evaluate(() =>
           (window as unknown as { __quiet: { count(): number } }).__quiet.count(),
         );
@@ -165,5 +187,7 @@ describe.each(ENGINES)('what native holds after any change - real $name', (engin
       await page.close();
     }
     expect(compared).toBeGreaterThan(SEEDS * (STEPS / 8)); // or the comparisons held nothing
+    console.log({ quiet, compared });
+    expect(quiet).toBeGreaterThan(SEEDS * (STEPS / 8)); // or the shortcut was never taken
   }, 180_000);
 });

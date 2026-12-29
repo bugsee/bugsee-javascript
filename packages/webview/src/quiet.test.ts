@@ -35,6 +35,8 @@ describe('mayHold', () => {
     expect(mayHold(el('<div class="hide"><input></div>'))).toBe(false);
     expect(mayHold(document.createTextNode('input'))).toBe(false);
     expect(mayHold(unreadable)).toBe(true);
+    // (no platform object, so its own members are asked: one that answers nothing has not said no)
+    expect(mayHold({ nodeType: 1, matches: () => undefined })).toBe(true);
   });
 });
 

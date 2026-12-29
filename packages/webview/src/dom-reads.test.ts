@@ -80,6 +80,26 @@ describe('dom reads', () => {
     expect(reads.queryAll({ querySelectorAll: () => ['c'] }, 'x')).toEqual(['c']);
   });
 
+  it('matches, finds one and reads a node type as the platform had them', async () => {
+    const Node = platformClass({ getters: { nodeType: 'kind' } });
+    const Element = platformClass({
+      methods: {
+        matches: (self, s) => self.tag === s,
+        querySelector: (self, s) => `${self.tag} ${s}`,
+      },
+    });
+    const reads = await load({ Node, Element });
+    const node = new Node({ kind: 1 });
+    Object.defineProperty(node, 'nodeType', { value: 3 });
+    expect(reads.nodeType(node)).toBe(1);
+    const element = new Element({ tag: 'input' });
+    // a named element, or a script: an own member over the platform's
+    Object.defineProperty(element, 'matches', { value: () => false });
+    Object.defineProperty(element, 'querySelector', { value: () => null });
+    expect(reads.matches(element, 'input')).toBe(true);
+    expect(reads.queryOne(element, 'b')).toBe('input b');
+  });
+
   it('keeps answering for each kind of root in turn', async () => {
     const Document = queryable();
     const DocumentFragment = queryable();

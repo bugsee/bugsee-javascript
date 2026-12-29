@@ -25,6 +25,7 @@ export const SERIAL: Readonly<Record<string, string>> = {
   ...engines('webview-scripted-moves', 'counts masks and rebuilds within fixed windows'),
   'test/instrumentation.node.e2e.ts': 'CPU profile samples and the event-loop hang watchdog',
   'test/instrumentation.bun.e2e.ts': 'CPU profile samples and the event-loop hang watchdog',
+  'test/webview-quiet.browser.e2e.ts': 'native holds a new field within 200 ms',
   ...Object.fromEntries(
     ['chromium', 'firefox', 'webkit'].map((e) => [
       `test/webview-first-report.${e}.browser.e2e.ts`,
@@ -97,7 +98,6 @@ export const SERIAL: Readonly<Record<string, string>> = {
 
 /** Files with a clock or an upper bound that may run beside others, and why load cannot fail them. */
 export const AMPLE: Readonly<Record<string, string>> = {
-  'test/webview-quiet.browser.e2e.ts': 'polls until native holds the areas, seconds of allowance',
   'test/edge.e2e.ts': 'the bounds are bundle sizes',
   'test/navigation-confidence.browser.e2e.ts': 'bounds a configured rate',
   'test/once-handlers.e2e.ts':

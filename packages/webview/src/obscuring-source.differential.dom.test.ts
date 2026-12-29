@@ -2,7 +2,7 @@
 import { latchSensitiveInput } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectSecureAreas, createObscuringSource } from './obscuring-source';
-import { getShadowTracker } from './shadow-roots';
+import { createShadowTracker } from './shadow-roots';
 
 // Random changes to a page, with shadow roots, frames, a replaced body or root element and reads that throw in between:
 // after every step, what the source last posted is what a full read of the page finds. The source reads no more than the
@@ -46,6 +46,7 @@ const failing = vi.hoisted(() => {
 });
 
 const FRAMES = 'iframe, frame, object, embed';
+const native = typeof Element === 'undefined' ? undefined : Element.prototype.attachShadow;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -64,11 +65,12 @@ const randomFrom = (seed: number) => {
   };
 };
 
-const run = async (seed: number, steps: number): Promise<number> => {
+const run = async (seed: number, steps: number) => {
   vi.useFakeTimers();
   const random = randomFrom(seed * 7919 + 1);
   const pick = <T>(list: readonly T[]): T => list[random(list.length)] as T;
-  const tracker = getShadowTracker();
+  // its own per run: a root with a field in it, kept from an earlier run, would keep every later page loud
+  const tracker = createShadowTracker({});
   /** Every element this run made or may change, in the page or not. */
   const made: Element[] = [];
   const roots: ShadowRoot[] = [];
@@ -77,6 +79,8 @@ const run = async (seed: number, steps: number): Promise<number> => {
   let failOwner = false;
   let told = 0;
   let quietBatches = 0;
+  /** `released` steps that set out from a quiet page. */
+  let bareQuiet = 0;
   const source = createObscuringSource({
     document,
     shadow: tracker,
@@ -244,8 +248,16 @@ const run = async (seed: number, steps: number): Promise<number> => {
         failSink = false;
         failOwner = false;
         failing.rect = false;
-        document.body.replaceChildren();
-        document.head.replaceChildren();
+        document.documentElement.replaceChildren(
+          document.createElement('head'),
+          document.createElement('body'),
+        );
+        for (const root of roots) root.replaceChildren();
+        await settle();
+        const before = told;
+        document.body.append(document.createElement('i'));
+        await settle();
+        bareQuiet += told === before ? 1 : 0;
         const holder = document.createElement('div');
         const field = document.createElement('input');
         made.push(holder, field);
@@ -334,22 +346,30 @@ const run = async (seed: number, steps: number): Promise<number> => {
   } finally {
     source.stop();
     for (const e of made) e.remove();
-    tracker.ensure(); // back over whatever replaced it
+    Element.prototype.attachShadow = native as typeof Element.prototype.attachShadow;
   }
-  return quietBatches;
+  return { quietBatches, bareQuiet };
 };
 
 describe('the source and a full read of the page agree after any change', () => {
   it('over random changes', async () => {
     let quiet = 0;
+    let seeds = 0;
+    let bare = 0;
     for (let seed = 1; seed <= 150; seed += 1) {
-      quiet += await run(seed, 40);
+      const ran = await run(seed, 40);
+      quiet += ran.quietBatches;
+      seeds += ran.quietBatches > 0 ? 1 : 0;
+      bare += ran.bareQuiet;
       document.documentElement.replaceChildren(
         document.createElement('head'),
         document.createElement('body'),
       );
     }
     // the shortcut was taken, or this compared nothing with nothing
-    expect(quiet).toBeGreaterThan(50);
+    // (measured 277, 93 of the 150 runs, and 270)
+    expect(quiet).toBeGreaterThan(150);
+    expect(seeds).toBeGreaterThan(60);
+    expect(bare).toBeGreaterThan(200);
   }, 120_000);
 });

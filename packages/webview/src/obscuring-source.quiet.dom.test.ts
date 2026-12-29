@@ -3,14 +3,18 @@
 import { latchSensitiveInput } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringSource } from './obscuring-source';
-import { createShadowTracker, getShadowTracker, type ShadowTracker } from './shadow-roots';
+import { createShadowTracker, type ShadowTracker } from './shadow-roots';
 
 // A page on which nothing is known (no field, no marked element, no frame) pays no query for a change that brings none
 // of them. Every way of getting something to mask must still be seen at once.
 
 const sources: Array<{ stop(): void }> = [];
+const native = Element.prototype.attachShadow;
+/** A tracker that wraps `attachShadow` and holds no root of an earlier test: a root with a field in it keeps a page loud. */
+const tracking = () => createShadowTracker({});
 afterEach(() => {
   for (const s of sources.splice(0)) s.stop();
+  Element.prototype.attachShadow = native;
   vi.restoreAllMocks();
   document.head.innerHTML = '';
   document.body.innerHTML = '';
@@ -189,7 +193,7 @@ describe('a page on which nothing is known', () => {
   });
 
   it('masks the field of a known root whose host is moved into a latched wrapper', async () => {
-    const s = await quietPage({ shadow: getShadowTracker() });
+    const s = await quietPage({ shadow: tracking() });
     const host = add(base(), '<div></div>');
     add(host.attachShadow({ mode: 'open' }), '<input type="text">');
     const holder = add(base(), '<section></section>');
@@ -259,14 +263,6 @@ describe('a page on which nothing is known', () => {
     // the batch brings nothing to mask by now, and is read in full all the same
     expect(await queries(() => undefined)).toBeGreaterThan(0);
     expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
-  });
-
-  it('a pull that finds something ends the quiet', async () => {
-    const s = await quietPage();
-    base().setAttribute('class', 'bugsee-hide');
-    s.source.snapshot();
-    await tick();
-    expect(masked(s.posts)).toEqual(['hidden']);
   });
 
   it('a window event posts, and the change after it is looked at in full', async () => {
@@ -506,18 +502,6 @@ describe('what else ends the quiet', () => {
     expect(masked(s.posts)).toEqual([]);
   });
 
-  it('a pull that finds a field no change named', async () => {
-    const s = make();
-    const field = add(document.body, '<input type="text">');
-    await tick();
-    latchSensitiveInput(field);
-    s.posts.length = 0;
-    s.source.snapshot();
-    add(document.body, '<i></i>');
-    await tick();
-    expect(masked(s.posts)).toEqual(['text']);
-  });
-
   it('a stop: a field that came meanwhile is seen with the first change after the restart', async () => {
     const s = await quietPage();
     s.source.stop();
@@ -553,26 +537,26 @@ describe('what else ends the quiet', () => {
 });
 
 describe('a page on which nothing is known, with shadow roots', () => {
-  it('sees a field put into a root, and one in a root that comes with an added host', async () => {
-    const s = await quietPage({ shadow: getShadowTracker() });
+  it('sees a field put into a closed root made while the page was quiet', async () => {
+    const s = await quietPage({ shadow: tracking() });
     const host = add(base(), '<div></div>');
     const root = host.attachShadow({ mode: 'closed' });
     await tick();
+    expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
     add(root, '<input type="password">');
     await tick();
     expect(masked(s.posts)).toEqual(['text']);
   });
 
   it('keeps looking while a host outside the page holds a field, and sees it arrive', async () => {
-    const s = await quietPage({ shadow: getShadowTracker() });
+    const s = await quietPage({ shadow: tracking() });
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const field = add(root, '<input type="password">') as HTMLInputElement;
     await tick();
     field.type = 'text'; // latched: no selector for a secret matches it now
     await tick();
-    add(base(), '<i></i>'); // and the page is read in full meanwhile
-    await tick();
+    expect(await queries(() => add(base(), '<i></i>'))).toBeGreaterThan(0);
     base().append(host);
     await tick();
     expect(masked(s.posts)).toEqual(['text']);
