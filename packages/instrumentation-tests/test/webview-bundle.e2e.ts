@@ -615,7 +615,7 @@ describe('the injected script leaves out system traces, system events and HTTP-e
     expect(hello.caps).toContain('log');
     expect(hello.caps.filter((cap) => cap.endsWith('.system'))).toEqual([]);
     expect(errors.filter((message) => message.includes('does not include'))).toEqual([
-      'Bugsee: the injected WebView script does not include captureSystemEvents; ignored. Bundle @bugsee/webview from npm to have it.',
+      'Bugsee: the injected WebView script does not include captureSystemEvents; ignored.',
     ]);
     return client.stop();
   });

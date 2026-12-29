@@ -11,9 +11,6 @@ const ASKED_BY_TRUE = [
   'captureUrl',
   'captureUserIdle',
 ] as const;
-/** The launch options that are a request whenever given. */
-const ASKED_BY_PRESENCE = ['urlSanitizer', 'systemMetricsSampler'] as const;
-
 /**
  * Reports what this launch asks for and the script does not have. Returns the check for a `control.config.capture` map: a
  * switch turned on there is a request too, unless the launch had it off (then no message could turn it on).
@@ -30,13 +27,16 @@ export function reportAbsentFeatures(
     for (let i = 0; i < news.length; i += 1) told[news[i] as string] = true;
     report(
       new Error(
-        `Bugsee: the injected WebView script does not include ${news.join(', ')}; ignored. Bundle @bugsee/webview from npm to have ${news.length === 1 ? 'it' : 'them'}.`,
+        `Bugsee: the injected WebView script does not include ${news.join(', ')}; ignored.`,
       ),
     );
   };
   tell([
     ...ASKED_BY_TRUE.filter((name) => given[name] === true),
-    ...ASKED_BY_PRESENCE.filter((name) => given[name] !== undefined),
+    // a hook for the url trace: asked for only as a function, and not when the launch turned that trace off
+    ...(typeof given.urlSanitizer === 'function' && given.captureUrl !== false
+      ? ['urlSanitizer']
+      : []),
   ]);
   return (capture) => {
     if (typeof capture !== 'object' || capture === null) return;

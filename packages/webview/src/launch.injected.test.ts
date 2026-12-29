@@ -143,19 +143,26 @@ describe('the injected script’s launch (#1044)', () => {
     ['captureUrl', true],
     ['captureUserIdle', true],
     ['urlSanitizer', (url: string) => url],
-    ['systemMetricsSampler', () => []],
   ])('says once that it has no `%s` when a launch asks for it', (name, value) => {
     const page = start({ [name]: value } as Partial<BugseeWebViewLaunchOptions>);
     page.control({ capture: name.startsWith('captureSystem') ? { [name]: true } : {} });
     expect(page.errors()).toEqual([
-      `Bugsee: the injected WebView script does not include ${name}; ignored. Bundle @bugsee/webview from npm to have it.`,
+      `Bugsee: the injected WebView script does not include ${name}; ignored.`,
     ]);
+  });
+
+  it.each([
+    { urlSanitizer: null },
+    { urlSanitizer: false },
+    { urlSanitizer: (url: string) => url, captureUrl: false },
+  ])('takes a sanitizer that asks for nothing without a word (%o)', (options) => {
+    expect(start(options as Partial<BugseeWebViewLaunchOptions>).errors()).toEqual([]);
   });
 
   it('names everything asked for in the one message', () => {
     const page = start({ captureSystemEvents: true, detectHttpErrors: true });
     expect(page.errors()).toEqual([
-      'Bugsee: the injected WebView script does not include captureSystemEvents, detectHttpErrors; ignored. Bundle @bugsee/webview from npm to have them.',
+      'Bugsee: the injected WebView script does not include captureSystemEvents, detectHttpErrors; ignored.',
     ]);
   });
 
@@ -168,7 +175,7 @@ describe('the injected script’s launch (#1044)', () => {
     page.control({ capture: { [name]: false } });
     page.control({ capture: { [name]: true } });
     expect(page.errors()).toEqual([
-      `Bugsee: the injected WebView script does not include ${name}; ignored. Bundle @bugsee/webview from npm to have it.`,
+      `Bugsee: the injected WebView script does not include ${name}; ignored.`,
     ]);
   });
 

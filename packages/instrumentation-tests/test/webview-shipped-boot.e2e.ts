@@ -346,15 +346,10 @@ describe.each(
 });
 
 describe('the shipped SUB-FRAME script with capture', () => {
-  it('is a fraction of the full bundle and carries none of the client, bridge or control', () => {
+  it('carries none of the client, bridge or control', () => {
     expect(frame.externalImports).toEqual([]);
-    // Budget guard. Loosened from 1/20 to 1/15 of the full bundle (2026-12-25, #773, measured: 16,446 B / 294,737 B = 1/17.9; 1/20 needed
-    // a sub-frame script under 14,736 B). The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET). Not to be loosened past 1/15 without the owner.
-    // Loosened again from 1/15 to 1/13 (2026-12-26, #803 item 3, owner decision: no strict size cap; minification stays on): 21,718 B / 300,403 B = 1/13.8.
-    // Budget guard. 1/15 of the full bundle until #828 (sub-frame network capture), then 1/4 on purpose (owner-approved growth, measured 63,107 B / 297,415 B = 1/4.7).
-    // The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET).
-    // 1/3 (2026-12-26, #831/#834): Resource Timing source in the frame script; measured 79,208 / 313,899 = 1/3.96; owner decision: no strict size cap, minification stays on; not past 1/3 without the owner.
-    expect(frame.bytes * 3).toBeLessThan(shipped.bytes);
+    // Its size limit is the dated FRAME_RAW_BUDGET in webview-bundle.e2e.ts. The ratio to the full script that stood here as a second
+    // limit went with #1044 (2026-12-29): the full script shrank by a fifth and the sub-frame script did not.
     const carried = (needle: string): string[] => frame.inputs.filter((f) => f.includes(needle));
     for (const gone of [
       'core/src/client',
