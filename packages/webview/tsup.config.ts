@@ -39,6 +39,8 @@ function iifeConfig(name: string, file: string, globalName: string): Options {
     // The metafile feeds the per-module size report and the manifest (scripts/size-report.ts); see build/metafile-plugin.ts.
     esbuildOptions: (options) => {
       options.metafile = true;
+      // #923: core leaves out of `createClient` what a WebView never takes a path into (see client.ts).
+      options.define = { ...options.define, __BUGSEE_INJECTED_WEBVIEW__: 'true' };
     },
     noExternal: [/.*/], // bundle everything (self-contained injectable)…
     // …deliberately with NO `external` carve-out for `node:*`: tsup unconditionally skips its own

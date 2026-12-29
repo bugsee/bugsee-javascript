@@ -541,3 +541,22 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     expect(typeof api.VERSION).toBe('string');
   });
 });
+
+describe('the injected script carries no code for paths a WebView never takes (#923)', () => {
+  it('has no notify relay, capture export or report pipeline in the shipped file', async () => {
+    const outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-dead-'));
+    try {
+      const { inputs, code } = await buildShipped(outDir);
+      // The recovery markers are inline in client.ts: hold them by the option's name, which the minifier keeps.
+      expect(code).not.toMatch(/\b(reportMarkers|notifySender)\b/);
+      expect(inputs.filter((path) => /core[\\/]src[\\/]client\.ts$/.test(path))).toHaveLength(1); // the list names core's files
+      expect(
+        inputs.filter((path) =>
+          /core[\\/]src[\\/](notify-relay|capture-exporter|trigger-pipeline)\.ts$/.test(path),
+        ),
+      ).toEqual([]);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  }, 180_000);
+});

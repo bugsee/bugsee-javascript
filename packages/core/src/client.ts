@@ -1196,6 +1196,12 @@ interface ExportedCapture {
   readonly extras: ReadonlyMap<FileType, readonly CaptureDataEntry[]>;
 }
 
+// Defined (`true`) only by the injected WebView build (#923). Its host takes the reports and it persists nothing, so the notify
+// relay, the report pipeline built here and the recovery markers never run there: the define lets the minifier drop them. Read
+// with `typeof` only, and only as a boolean: every other build leaves the name undeclared, where a page element with that id would
+// otherwise answer for it.
+declare const __BUGSEE_INJECTED_WEBVIEW__: boolean | undefined;
+
 /** An entry source with nothing in it (and no time range), for a report whose capture could not be exported. */
 function emptyCapture(): CaptureEntryStream {
   return arrayCapture([], undefined);
@@ -1462,7 +1468,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     user: _user,
     ...context
   }: RequestContextSnapshot): RequestContextSnapshot => context;
-  const captureExporter = createCaptureExporter(captureStore, undefined, onError);
   // The capture-pipeline deps every provider gets once at registration (Android
   // BugseeCaptureDataProviderInit) — the data-plane subset of the Client, minus its registration seams.
   const captureProviderInit: CaptureProviderInit = { operations, captureAggregator };
@@ -1566,7 +1571,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       ? MathFloor(notifyDelayOption)
       : 0;
   const notifyRelay =
-    options.notifySender === undefined
+    typeof __BUGSEE_INJECTED_WEBVIEW__ === 'boolean' || options.notifySender === undefined
       ? undefined
       : createNotifyRelay({
           send: options.notifySender,
@@ -1649,7 +1654,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
   };
   let triggerPipeline = options.triggerPipeline;
-  if (triggerPipeline === undefined && uploadPipeline && appToken !== undefined && getEnvironment) {
+  if (
+    typeof __BUGSEE_INJECTED_WEBVIEW__ !== 'boolean' &&
+    triggerPipeline === undefined &&
+    uploadPipeline &&
+    appToken !== undefined &&
+    getEnvironment
+  ) {
+    const captureExporter = createCaptureExporter(captureStore, undefined, onError);
     // The captured data for a report: a STREAM over the store's snapshot (taken now, released when the export ends) plus the
     // report-time snapshot sources (e.g. the DOM viewtree), gathered here. Used LIVE at assembly, and EARLY by
     // `prepareUpload` (which materializes it) so the dialog's report is the moment it was opened, not the moment Send was
@@ -2655,7 +2667,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // persist a pending marker (with the incident-time attributes + user identifier) BEFORE assembly, then
   // retire it once the incident is genuinely accounted for. All marker I/O is guarded; it must never
   // block or throw the capture path.
-  const reportMarkers = options.reportMarkers;
+  const reportMarkers =
+    typeof __BUGSEE_INJECTED_WEBVIEW__ !== 'boolean' ? options.reportMarkers : undefined;
   // Replace an incident's recovery marker (same key) with the report as it is NOW: what `after` left (`sent`), or the crash an upgrade
   // made of a pending error. A rewrite that fails REMOVES the marker (round 14): the one written earlier holds what the handler may
   // have scrubbed since, and the next launch would upload it. The incident is then no longer recoverable after a crash, the lesser loss.
