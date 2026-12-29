@@ -9,6 +9,8 @@ const GETTERS = [
   ['MutationRecord', 'addedNodes'],
   ['MutationRecord', 'removedNodes'],
   ['Element', 'localName'],
+  ['Element', 'shadowRoot'],
+  ['NodeList', 'length'],
 ] as const;
 const METHODS = ['querySelector', 'querySelectorAll'] as const;
 
@@ -18,14 +20,17 @@ const chromium: Spelling = (name, getter) =>
 const webkit: Spelling = (name) => `function ${name}() {\n    [native code]\n}`;
 
 interface Engine {
-  protos: Record<'MutationRecord' | 'Element', object>;
+  protos: Record<'MutationRecord' | 'Element' | 'NodeList', object>;
   querySelector: unknown;
 }
 
 /** Puts a DOM's prototypes on `globalThis`; `printed` says what each member prints as. */
-const engine = (spelling: Spelling, lie?: { member?: string; all?: boolean; name?: string }) => {
+const engine = (
+  spelling: Spelling,
+  lie?: { member?: string; all?: boolean; name?: string; called?: string },
+) => {
   const printed = new Map<unknown, string>();
-  const protos = { MutationRecord: {}, Element: {} };
+  const protos = { MutationRecord: {}, Element: {}, NodeList: {} };
   const named = (fn: object, name: string): void => {
     Object.defineProperty(fn, 'name', { value: name, configurable: true });
   };
@@ -46,6 +51,7 @@ const engine = (spelling: Spelling, lie?: { member?: string; all?: boolean; name
     const at = lie.member;
     const descriptor =
       Object.getOwnPropertyDescriptor(protos.Element, at) ??
+      Object.getOwnPropertyDescriptor(protos.NodeList, at) ??
       Object.getOwnPropertyDescriptor(protos.MutationRecord, at);
     printed.delete(descriptor?.get ?? descriptor?.value);
   }
@@ -54,12 +60,13 @@ const engine = (spelling: Spelling, lie?: { member?: string; all?: boolean; name
     if (this === fake) return spelling('toString', false);
     return printed.get(this) ?? toStringOfEngine.call(this);
   };
-  Object.defineProperty(fake, 'name', { value: 'toString' });
+  Object.defineProperty(fake, 'name', { value: lie?.called ?? 'toString' });
   Function.prototype.toString = fake;
   // (constructors, as the runner asks `instanceof Element` while they stand in)
   const holder = (prototype: object) => Object.assign(() => undefined, { prototype });
   vi.stubGlobal('MutationRecord', holder(protos.MutationRecord));
   vi.stubGlobal('Element', holder(protos.Element));
+  vi.stubGlobal('NodeList', holder(protos.NodeList));
   return {
     protos,
     querySelector: Object.getOwnPropertyDescriptor(protos.Element, 'querySelector')?.value,
@@ -121,6 +128,12 @@ describe('engineNodeCheck: is nothing but the engine run by the reads of a batch
     engine(chromium, { all: true });
     const { engineNodeCheck } = await load();
     expect(engineNodeCheck()).toBeUndefined();
+  });
+
+  it('takes a toString that goes by another name, as minified zone.js leaves it', async () => {
+    const dom = engine(chromium, { called: '_' });
+    const { engineNodeCheck } = await load();
+    expect(engineNodeCheck()?.({ querySelector: dom.querySelector })).toBe(true);
   });
 
   it('is off where there is no DOM', async () => {

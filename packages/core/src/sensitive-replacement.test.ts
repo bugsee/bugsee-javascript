@@ -3587,6 +3587,18 @@ describe('a batch that takes nothing away leaves the books as entering each node
     expect(rememberedReplacementCount()).toBe(0);
   });
 
+  it('a node the books hold that arrives again takes its new parent and the new time', () => {
+    const [first, second] = [div(), div()];
+    const moved = input({ type: 'text' });
+    latchSensitiveReplacements([addition(first, moved)]);
+    latchSensitiveReplacements([removal(first, moved)]);
+    advance(600);
+    latchSensitiveReplacements([addition(second, moved)]);
+    advance(600); // past the first time's window, within the new one
+    latchSensitiveReplacements([removal(second, secret())]);
+    expect(isLatchedSensitiveInput(moved)).toBe(true);
+  });
+
   it('a node listed twice in one batch takes its last place', () => {
     bothWays((enter) => {
       const parent = div();
@@ -3636,6 +3648,28 @@ describe('a batch that takes nothing away leaves the books as entering each node
     }) as never;
     latchSensitiveReplacements([addition(parent, next, ...many(64))]);
     expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it("a page's query calling in during the trim finds what was pushed out before it in the books", () => {
+    useEngineNodeCheck(undefined); // where page code can run: node by node, as ever
+    const [parent, elsewhere] = [div(), div()];
+    const wrapper = div();
+    const meddler = div();
+    latchSensitiveReplacements([addition(parent, wrapper)]); // the oldest
+    latchSensitiveReplacements([addition(elsewhere, meddler, ...many(62))]);
+    let filled: Fake | undefined;
+    let atOnce: boolean | undefined;
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([removal(parent, secret())]);
+      filled = input({ type: 'text' });
+      wrapper.inner.push(filled);
+      latchSensitiveReplacements([addition(wrapper, filled)]);
+      atOnce = isLatchedSensitiveInput(filled); // at once, not one call later
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(elsewhere, ...many(2))]); // pushes out the wrapper, then asks the next
+    expect(atOnce).toBe(true);
   });
 
   it('an empty the books hold that has an input by the time it would be pushed out is kept as one that has', () => {

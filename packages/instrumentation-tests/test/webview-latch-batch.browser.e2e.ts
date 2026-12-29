@@ -3,9 +3,10 @@
 // replaced. Which was taken is read off the calls of `Map.prototype.set` while one large batch is delivered: nothing the gate
 // looks at. zone.js, which replaces `Function.prototype.toString` and wraps MutationObserver, is loaded before the SDK in half of
 // the cases.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type Browser, chromium, firefox, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { zoneJsSource } from './support/browser-harness';
@@ -16,6 +17,14 @@ const ENGINES = [
   { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
   { name: 'WebKit', launch: () => webkit.launch() },
 ] as const;
+
+/** The build production pages carry, beside the package's main file (its `exports` does not name it). There `toString` goes by
+ *  another name. */
+const minifiedZone = (): string =>
+  readFileSync(
+    join(dirname(createRequire(import.meta.url).resolve('zone.js')), 'zone.umd.min.js'),
+    'utf8',
+  );
 
 const ADDED = 5000;
 const COUNT = `(() => {
@@ -76,6 +85,7 @@ describe.each(ENGINES)('the batch entry of the replacement latch - real $name', 
   it.each([
     ['a plain page', []],
     ['a page with zone.js', [zoneJsSource()]],
+    ['a page with minified zone.js', [minifiedZone()]],
   ])('enters only what the books keep on %s', async (_, before) => {
     expect(await entered(before)).toBeLessThan(ADDED / 2);
   });

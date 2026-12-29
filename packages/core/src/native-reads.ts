@@ -8,31 +8,34 @@ import { ObjectGetOwnPropertyDescriptor, ReflectApply } from '@bugsee/util';
  *  member it did not patch is still the engine's answer. */
 const sourceOf = Function.prototype.toString;
 
-/**
- * Does `member` print as the engine's own `name` does, and go by that name? The whole source, as Chromium spells it or as WebKit
- * and Firefox do (they leave the `get` of a getter out of the source, not out of the name). A Proxy, and in Chromium a bound
- * function, print native code with no name; WebKit prints a bound function as the one it binds, and only its `name` tells.
- */
-export const printsAsOwn = (member: unknown, name: string, getter = false): boolean => {
+/** Does `member` print as the source of the engine's own `name`, as Chromium spells it or as WebKit and Firefox do (they leave
+ *  the `get` of a getter out of the source)? A Proxy, and in Chromium a bound function, print native code with no name. */
+const printsSource = (member: unknown, name: string, getter: boolean): boolean => {
   try {
     const source = ReflectApply(sourceOf, member as () => unknown, []);
-    const full = getter ? `get ${name}` : name;
     return (
-      (source === `function ${full}() { [native code] }` ||
-        source === `function ${name}() {\n    [native code]\n}`) &&
-      ObjectGetOwnPropertyDescriptor(member as object, 'name')?.value === full
+      source === `function ${getter ? 'get ' : ''}${name}() { [native code] }` ||
+      source === `function ${name}() {\n    [native code]\n}`
     );
   } catch {
     return false; // no such member
   }
 };
 
+/** Does `member` print as the engine's own `name` does, and go by that name? WebKit prints a bound function as the one it
+ *  binds, and only its `name` tells. */
+export const printsAsOwn = (member: unknown, name: string, getter = false): boolean =>
+  printsSource(member, name, getter) &&
+  ObjectGetOwnPropertyDescriptor(member as object, 'name')?.value ===
+    (getter ? `get ${name}` : name);
+
 /** A script function under a native member's name: a `toString` that calls every function native is caught by it. */
 /* v8 ignore next -- never called: only what it prints is read */
 const sample = { matches() {} }.matches;
 
-/** `toString` is still the engine's own telling: a script function under a native member's name does not print as one. */
-const honest = printsAsOwn(sourceOf, 'toString') && !printsAsOwn(sample, 'matches');
+/** `toString` still tells the engine's own: a script function under a native member's name does not print as one. By its print
+ *  alone: a minified library's replacement of it goes by another name (zone.js). */
+const honest = printsSource(sourceOf, 'toString', false) && !printsAsOwn(sample, 'matches');
 
 interface Member {
   proto: object;
@@ -64,7 +67,10 @@ const member = (holder: string, name: string, getter: boolean): Member | undefin
 /** The method `name` of `holder`'s prototype, only if it is the engine's own when asked. */
 export const own = (holder: string, name: string): unknown => member(holder, name, false)?.own;
 
-/** What reading a batch of records and classifying its nodes goes through on the page's side. */
+/**
+ * What reading a batch of records and classifying its nodes goes through on the page's side. The list has to cover everything that
+ * `holdsInput`, `mayHoldInput` and `listLength` (sensitive-replacement.ts) read: whoever changes what they read changes it too.
+ */
 const found = [
   member('MutationRecord', 'type', true),
   member('MutationRecord', 'target', true),
@@ -73,6 +79,8 @@ const found = [
   member('Element', 'localName', true),
   member('Element', 'querySelector', false),
   member('Element', 'querySelectorAll', false),
+  member('Element', 'shadowRoot', true),
+  member('NodeList', 'length', true),
 ];
 const call = Function.prototype.call;
 const usable = printsAsOwn(call, 'call') && found.every((one) => one !== undefined);

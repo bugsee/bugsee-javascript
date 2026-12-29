@@ -617,8 +617,7 @@ const leaveTrace = (mem: Memory, old: Added, walks: Walks): void => {
  * The adds the caps push out, in order: kept for the window, and past MAX_EVICTED_ADDS the oldest leave a coarse trace under
  * their parents. One that would only pass through the kept ones leaves its trace without being entered.
  */
-const keepLeaving = (mem: Memory, leaving: readonly Added[]): void => {
-  const walks: Walks = {};
+const keepLeaving = (mem: Memory, leaving: readonly Added[], walks: Walks): void => {
   let over = mem.evicted.size + leaving.length - MAX_EVICTED_ADDS;
   for (; over > 0 && mem.evicted.size > 0; over -= 1) {
     walks.evicted ??= mem.evicted.entries();
@@ -657,6 +656,20 @@ const trim = (mem: Memory, arriving: readonly Added[] = []): void => {
   }
   mem.unclassified = [];
   const leaving: Added[] = [];
+  const walks: Walks = {};
+  const one: Added[] = [];
+  /**
+   * With arriving adds (the short path, where no page code runs) the ones leaving are filed together at the end. Without them
+   * each is filed at once: a page's own query, asked next, may call in, and must find it in the books.
+   */
+  const leave = (entry: Added): void => {
+    if (arriving.length === 0) {
+      one[0] = entry;
+      keepLeaving(mem, one, walks);
+    } else {
+      leaving[leaving.length] = entry;
+    }
+  };
   /** Let an empty go, unless asking again finds an input in it. */
   const leavesAsEmpty = (entry: Added, ask: boolean): boolean => {
     mem.emptyCount -= 1;
@@ -665,12 +678,12 @@ const trim = (mem: Memory, arriving: readonly Added[] = []): void => {
       mem.holderCount += 1;
       return false;
     }
-    leaving[leaving.length] = entry;
+    leave(entry);
     return true;
   };
   const leavesAsHolder = (entry: Added): boolean => {
     mem.holderCount -= 1;
-    leaving[leaving.length] = entry;
+    leave(entry);
     return true;
   };
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
@@ -710,7 +723,7 @@ const trim = (mem: Memory, arriving: readonly Added[] = []): void => {
       mem.adds.set(entry.node, entry);
     }
   }
-  keepLeaving(mem, leaving);
+  keepLeaving(mem, leaving, walks);
 };
 
 /** Does the batch take no node away? */

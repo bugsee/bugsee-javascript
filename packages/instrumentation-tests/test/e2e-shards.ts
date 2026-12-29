@@ -121,6 +121,8 @@ export const AMPLE: Readonly<Record<string, string>> = {
   'test/webview-conformance.e2e.ts': 'yields one task to a mutation observer',
   'test/webview-latched-wrapper.browser.e2e.ts':
     'each 60 ms wait precedes a pull, which computes its areas when asked',
+  'test/webview-latch-batch.browser.e2e.ts':
+    'each 50 ms wait follows a mutation observer, which delivers before any timer',
 };
 
 export interface Shard {
