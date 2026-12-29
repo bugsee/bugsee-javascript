@@ -8,7 +8,31 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-28 — the WebView switch release is commit `486a48545`
 
-Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023 and #1025. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025 and #1043. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+
+## 2026-12-29 — webview: what may still be painted stays masked (#1021 part A, PR #1043) — not in candidate 4
+
+A screenshot shows the last painted frame, while masked areas are read from layout. What a change gives up (a field that moved, was hidden or removed, a frame element that moved) now stays masked until two animation frames have run; the narrower set is told 500 ms later, unless another answer carried it, and not at all where it gives back no more than 8 px on a side. Only the top frame does this (`paint-trail.ts`); areas are only ever added. In the iOS simulators (18.5 / 27.3), cases with the field bare at all went from 42 / 37 of 90 to 12 / 14. On an Android phone with an idle page: 0 bare tries in all 15 cases; scrolling a long form cost 1 to 2 % more page main thread time. **Not improved:** a move followed at once by a busy page. A move the script has not been told of is not covered either, nor are compositor-run animations and scrolls. Full raw budget 357 to 360 KiB. The sub-frame raw budget (115 KiB) has 79 B of headroom; it is not a strict cap, and the next change that needs more raises it with a reason line. The PR says the switch beta waits for this; candidate 4 does not have it. #1021 stays open for part B (after the switch).
+
+## 2026-12-29 — webview: a parent takes over a frame whose own script stopped (#1000, PR #1024) — not in candidate 4
+
+A sub-frame's `stop()` now posts the farewell it already posted on `pagehide`, once its parent has heard from it. A parent that can read the document and finds no script answering there reads the frame from then on; one that cannot (another origin, `maskSilentFrames`) masks it whole. The reader that takes over posts only once everything is read and marked, masks a nested frame it cannot read until that frame reports, and holds one still on its initial blank document until it loads. An ordinary attach, and a document whose script only went deaf (a rewrite), are read as before: the two are told apart by the script's stamp. Limits: on a page that does not change, a nested unreadable frame stays masked for good; a script stopped and launched again in the same document still does not mask unreadable nested frames, as before this change (#1035, filed; neither native SDK stops or relaunches it). Full raw budget 356 to 357 KiB (365,037 B). Not run on a phone; to be measured with the #1021 build.
+
+## 2026-12-29 — edge: the report-pacing guard timed the upload, not the assembly (#1033, #1039)
+
+The #749 guard started timing only after most of the report had been assembled, so on newer `workerd` it "failed" on the upload's figures. The fixture now waits 100 ms in `waitUntil` before reporting. Pacing was not broken there, only coarser: a 0 ms turn lets a waiting request in every 3rd to 4th slice, against every 2nd before. Open in #1038: on deployed Workers the clock stands still during CPU work, so the pacing very likely never runs there (from Cloudflare's documentation and our code, not measured on a deployment; what to build waits for a test Worker). Also there: from `workerd` 1.20261118.1 a 400,000-line report takes about 2.45 s against 1.45 s locally, cause unknown.
+
+## 2026-12-29 — tests: two failures where the expectation was wrong (#1027, #1036 and #1037)
+
+The real-Electron smoke expected no `Buffer` or `setImmediate` in a sandboxed preload. Electron itself provides them up to at least 44.9.3 (measured without the SDK); 45.5.0 and 45.8.2 do not, so the two checks run from Electron 45. The Bun `worker+reject` exit-parity row compared two chance outcomes: plain Bun 1.5.0 exits 0 or 1 there, more often 1 under load. The row accepts either on Bun; `worker+reject+alive` still pins the SDK's behaviour. No SDK race was found.
+
+## 2026-12-29 — dependencies and test harnesses (#1017, #1028, #1029, #1034, #1040)
+
+- #1017: 21 minor and patch updates of development dependencies; no published runtime range changed (`magic-string` stays at `^1.5.0`) and no package's ESM size changed. `dev-packages/otel3-compat` is on `@opentelemetry/sdk-trace` `^3.2.0` and excluded from Dependabot version updates, which had moved it down to 2.x: bump it by hand.
+- #1028: `node-forge` override `^1.5.0`, closing Dependabot alerts #426 to #430.
+- #1029: development tooling on `ws` 8.23.4 (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525); no published package reaches `ws` at runtime.
+- #1034: the SvelteKit Cloudflare e2e runs on `adapter-cloudflare` 10 and still on 9 (npm alias, `cloudflare9` fixture). Dependabot ignores `jsdom` and `fast-check` majors.
+- #1040: the workerd harnesses are on miniflare 5. Dependabot ignores the `nuxt` major (drop that once Nuxt 5 is stable) and leaves the two Nuxt 5 harness folders out of version updates.
 
 ## 2026-12-29 — CI: every job under 5 minutes (#983)
 
