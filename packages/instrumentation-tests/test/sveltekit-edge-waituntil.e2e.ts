@@ -3,7 +3,7 @@
 // The upload of a faulting request must be held past the Response via the platform-global `waitUntil`
 // (`cloudflare:workers`), because the adapter no longer supplies `event.platform.context`.
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertBundleIntegrity, assertNoContractViolations, parseBundles } from './bundle';
 import { type MockCollector, startMockCollector } from './collector';
@@ -18,14 +18,18 @@ describe('@bugsee/sveltekit edge uploads without event.platform (workerd)', () =
 
   beforeAll(async () => {
     collector = await startMockCollector();
-    mf = new Miniflare({
-      // Explicit modules, as wrangler passes them (a `script` string makes Miniflare statically analyse the
-      // bundle and reject the SDK's deliberately dynamic `cloudflare:workers` specifier).
-      modules: [{ type: 'ESModule', path: 'worker.mjs', contents: await bundleWorkerEntry(entry) }],
-      compatibilityFlags: ['nodejs_compat'],
-      compatibilityDate: '2026-07-01',
-      bindings: { BUGSEE_ENDPOINT: collector.url },
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        // Explicit modules, as wrangler passes them (a `script` string makes Miniflare statically analyse the
+        // bundle and reject the SDK's deliberately dynamic `cloudflare:workers` specifier).
+        modules: [
+          { type: 'ESModule', path: 'worker.mjs', contents: await bundleWorkerEntry(entry) },
+        ],
+        compatibilityFlags: ['nodejs_compat'],
+        compatibilityDate: '2026-07-01',
+        bindings: { BUGSEE_ENDPOINT: collector.url },
+      }),
+    );
     await mf.ready;
   }, 120_000);
 

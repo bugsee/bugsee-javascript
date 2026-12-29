@@ -6,7 +6,7 @@
 // period, so the timer never fires on its own; the deferred timers must re-arm it on a capture write AND tick
 // once themselves. Before the fix the count stayed at 0 for ever.
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundleWorkerEntry } from './edge-bundle';
 
@@ -17,10 +17,12 @@ describe('deferred-timers tick across short workerd requests', () => {
     const script = await bundleWorkerEntry(
       fileURLToPath(new URL('../app/edge-tick-short-requests.ts', import.meta.url)),
     );
-    mf = new Miniflare({
-      modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
-      compatibilityDate: '2026-07-01',
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
+        compatibilityDate: '2026-07-01',
+      }),
+    );
     await mf.ready;
   }, 120_000);
 

@@ -9,7 +9,7 @@
 // tenants genuinely share one real isolate. It runs the REAL SDK, bundled the way wrangler would, inside
 // real workerd via miniflare, against the same mock collector the other harnesses use.
 import { strFromU8, unzipSync } from '@bugsee/util';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertBundleIntegrity, assertNoContractViolations, parseBundles } from './bundle';
 import { type MockCollector, startMockCollector } from './collector';
@@ -34,16 +34,18 @@ describe('Durable Object tenant isolation (real workerd via miniflare)', () => {
     const script = await bundleWorkerEntry(
       new URL('../app/do-tenants-worker.ts', import.meta.url).pathname,
     );
-    mf = new Miniflare({
-      modules: true,
-      script,
-      // REQUIRED by @bugsee/cloudflare: AsyncLocalStorage is reachable only through node:async_hooks on
-      // workerd. Without the flag the Worker would not even start.
-      compatibilityFlags: ['nodejs_compat'],
-      compatibilityDate: '2026-07-01',
-      durableObjects: { TENANT: 'Tenant' },
-      bindings: { BUGSEE_ENDPOINT: collector.url },
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: true,
+        script,
+        // REQUIRED by @bugsee/cloudflare: AsyncLocalStorage is reachable only through node:async_hooks on
+        // workerd. Without the flag the Worker would not even start.
+        compatibilityFlags: ['nodejs_compat'],
+        compatibilityDate: '2026-07-01',
+        durableObjects: { TENANT: 'Tenant' },
+        bindings: { BUGSEE_ENDPOINT: collector.url },
+      }),
+    );
     // Three tenants, one isolate. A and B return cleanly; C faults and produces the incident bundle.
     await mf.dispatchFetch(`http://do.test/?tenant=A&secret=${SECRET_A}`);
     await mf.dispatchFetch(`http://do.test/?tenant=B&secret=${SECRET_B}`);
