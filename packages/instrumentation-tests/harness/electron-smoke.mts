@@ -66,7 +66,7 @@ try {
 const env: NodeJS.ProcessEnv = { ...process.env, BUGSEE_SMOKE_DIR: dir };
 delete env.ELECTRON_RUN_AS_NODE; // would make the binary a plain Node and skip the app entirely
 // `--no-sandbox` turns off Chromium's OS-level renderer sandbox, which a CI container cannot set up (no SUID
-// helper). So on Linux this lane covers the sandboxed-PRELOAD environment (`sandbox: true`: no Node polyfills,
+// helper). So on Linux this lane covers the sandboxed-PRELOAD environment (`sandbox: true`: no Node polyfills from Electron 45,
 // built-ins-only `require`, `process.sandboxed`), NOT the OS-sandboxed renderer path; only a run without the
 // flag (e.g. the macOS measurement in the README) exercises that.
 const args = process.platform === 'linux' ? ['--no-sandbox', dir] : [dir];
@@ -85,6 +85,19 @@ if (!line) {
 // biome-ignore lint/suspicious/noExplicitAny: the result is an ad-hoc probe object asserted field by field below.
 const r: any = JSON.parse(line.slice('RESULT_JSON '.length));
 
+// Electron 45 took the Node polyfills out of sandboxed preloads. Up to 44 Electron itself provides them, to a preload that
+// loads nothing but `electron`, so their presence there says nothing about the SDK.
+const noPolyfills: Array<[string, boolean]> =
+  Number.parseInt(r.electron, 10) >= 45
+    ? [
+        ['no Buffer in sandboxed preload', r.renderer?.probe?.hasBuffer === 'undefined'],
+        [
+          'no setImmediate in sandboxed preload',
+          r.renderer?.probe?.hasSetImmediate === 'undefined',
+        ],
+      ]
+    : [];
+
 const checks: Array<[string, boolean]> = [
   ['main process did not throw', r.fatal === undefined],
   ['sandboxed preload ran without error', r.preloadError === undefined],
@@ -98,8 +111,7 @@ const checks: Array<[string, boolean]> = [
     'preload runs in a sandboxed context (process.sandboxed)',
     r.renderer?.probe?.sandboxed === true,
   ],
-  ['no Buffer in sandboxed preload', r.renderer?.probe?.hasBuffer === 'undefined'],
-  ['no setImmediate in sandboxed preload', r.renderer?.probe?.hasSetImmediate === 'undefined'],
+  ...noPolyfills,
   ['no node globals in the renderer', r.rendererGlobals === 'undefined/undefined'],
   ['main uploaded exactly one bundle', r.bundles === 1],
   [
