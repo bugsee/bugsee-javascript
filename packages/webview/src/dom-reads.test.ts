@@ -82,13 +82,22 @@ describe('dom reads', () => {
 
   it('matches, finds one and reads a node type as the platform had them', async () => {
     const Node = platformClass({ getters: { nodeType: 'kind' } });
+    const finding = () =>
+      platformClass({ methods: { querySelector: (self, s) => `${self.tag} ${s}` } });
+    const Document = finding();
+    const DocumentFragment = finding();
     const Element = platformClass({
       methods: {
         matches: (self, s) => self.tag === s,
         querySelector: (self, s) => `${self.tag} ${s}`,
       },
     });
-    const reads = await load({ Node, Element });
+    const reads = await load({ Node, Document, DocumentFragment, Element });
+    for (const Kind of [Document, DocumentFragment]) {
+      const root = new Kind({ tag: 'root' });
+      Object.defineProperty(root, 'querySelector', { value: () => null });
+      expect(reads.queryOne(root, 'b')).toBe('root b');
+    }
     const node = new Node({ kind: 1 });
     Object.defineProperty(node, 'nodeType', { value: 3 });
     expect(reads.nodeType(node)).toBe(1);

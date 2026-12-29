@@ -172,11 +172,16 @@ describe('a page on which nothing is known', () => {
   it('sees a field inside an added node whose own query was taken away', async () => {
     const s = await quietPage();
     const holder = document.createElement('div');
-    holder.innerHTML = '<p><input type="password"></p>';
-    Object.defineProperty(holder, 'querySelectorAll', { value: null });
+    holder.innerHTML = '<p><input type="password"></p><section></section>';
+    add(
+      (holder.lastElementChild as Element).attachShadow({ mode: 'open' }),
+      '<input type="password">',
+    );
+    // (a getter: the suite's stand-in for `querySelectorAll` then answers as the platform's, and only the live read is null)
+    Object.defineProperty(holder, 'querySelectorAll', { get: () => null });
     base().append(holder);
     await tick();
-    expect(masked(s.posts)).toEqual(['text']);
+    expect(masked(s.posts)).toEqual(['text', 'text']); // the one under it, and the one in the root under it
   });
 
   it('masks the field of a wrapper once it is no longer opted out', async () => {

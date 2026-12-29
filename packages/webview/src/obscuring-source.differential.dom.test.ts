@@ -272,7 +272,7 @@ const run = async (seed: number, steps: number) => {
       case 18: {
         const holder = document.createElement('div');
         holder.append(password());
-        Object.defineProperty(holder, 'querySelectorAll', { value: null });
+        Object.defineProperty(holder, 'querySelectorAll', { get: () => null });
         pick(containers()).append(holder);
         return 'no query';
       }
