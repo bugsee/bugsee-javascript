@@ -268,6 +268,7 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
       try {
         const child = page.frames()[1] as Frame;
         await settled(page, [field(10)]);
+        await quiet(page); // start-up pushes the same set again; `from` must come after them
         const from = (await pushes(page)).length;
         const stopTop = () =>
           page.evaluate(async () => {
