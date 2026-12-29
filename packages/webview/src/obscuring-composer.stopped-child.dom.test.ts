@@ -518,6 +518,40 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     expect(last()).toContainEqual(expect.objectContaining(box));
   });
 
+  // A parent's reader of a frame posts to the parent like a script does; a farewell from it would read as the script stopping.
+  it('CONTROL: a reader the parent made (`selfWindow`) says no farewell when it is stopped', () => {
+    const posted: unknown[] = [];
+    const doc = document.implementation.createHTMLDocument('x');
+    const reader = createObscuringComposer({
+      document: doc as never,
+      window: {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        parent: { postMessage: (data: unknown) => void posted.push(data) },
+      } as never,
+      isTopFrame: false,
+      selfWindow: {},
+    });
+    reader.start();
+    reader.refresh();
+    expect(posted.length).toBeGreaterThan(0);
+    reader.stop();
+    expect(posted.filter((d) => Object.hasOwn(d as object, '__bugsee_secure_bubble_bye'))).toEqual(
+      [],
+    );
+  });
+
+  it('a script started in a document already frozen (no stamp) still says it stopped', async () => {
+    const { inner, script, last } = page({ readable: false });
+    Object.freeze(inner);
+    const { own } = script();
+    await settle();
+    expect(last().filter(isWhole)).toEqual([]);
+    own.stop();
+    await settle();
+    expect(last()).toContainEqual(whole);
+  });
+
   it('CONTROL: an ordinary start takes a frame already there for loaded, blank or not', async () => {
     const frame = document.body.appendChild(document.createElement('iframe'));
     frame.setAttribute('src', 'https://other.example/slow');

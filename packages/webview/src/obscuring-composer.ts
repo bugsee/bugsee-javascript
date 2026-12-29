@@ -2284,14 +2284,15 @@ export function createObscuringComposer(opts: {
       emit();
     },
     stop(): void {
+      // this window's own script, running until now, which a parent has heard from and which no `pagehide` has spoken for
+      // (asked of the script's own state: where the page froze the document it has no stamp)
+      const spoke = !stopped && opts.selfWindow === undefined && postSeq > 0 && !farewell; // only a sub-frame posts
       stopped = true;
       endHold?.();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
       tracked = [];
       shown = [];
       cancelRepeat();
-      // this window's own script, which a parent has heard from and which no `pagehide` has spoken for
-      const spoke = unstamp !== undefined && postSeq > 0 && !farewell;
       try {
         unstamp?.();
       } catch {
