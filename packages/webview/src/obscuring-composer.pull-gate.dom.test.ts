@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
 import { createObscuringSource } from './obscuring-source';
+import { createPaintTrail } from './paint-trail';
+import { createSecureSignal } from './secure-signal';
 import { getShadowTracker } from './shadow-roots';
 
 // #1061: a pull gives native what the page shows NOW. The change gate still held what was last POSTED, so a field that was back there before
@@ -22,7 +24,13 @@ const box = (top: number) => ({ top, left: 2, bottom: top + 10, right: 40 }) as 
 
 /** A top composer over a document with one password field and one frame element; nothing watches them, a ResizeObserver fires a check. */
 function page(
-  over: { pullsEachPost?: boolean; onError?: (e: unknown) => void; signal?: unknown } = {},
+  over: {
+    pullsEachPost?: boolean;
+    onError?: (e: unknown) => void;
+    signal?: unknown;
+    signals?: boolean;
+    trail?: boolean;
+  } = {},
 ) {
   const doc = document.implementation.createHTMLDocument('x');
   const field = doc.createElement('input');
@@ -57,14 +65,40 @@ function page(
   Object.defineProperty(frame, 'contentWindow', { value: { parent: win } });
   const posts: Array<Array<{ top: number }>> = [];
   let pulls = 0;
-  const c = createObscuringComposer({
+  let c: ReturnType<typeof createObscuringComposer>;
+  const signal = over.signals
+    ? createSecureSignal(
+        () => c.refresh(true),
+        () => Date.now(),
+      )
+    : undefined;
+  const trail = (changed: () => void) =>
+    createPaintTrail({
+      limit: 4096,
+      changed,
+      wait: (a, b) => {
+        const x = setTimeout(a, 16);
+        const y = setTimeout(b, 32);
+        return {
+          again() {},
+          cancel() {
+            clearTimeout(x);
+            clearTimeout(y);
+          },
+        } as never;
+      },
+    });
+  c = createObscuringComposer({
     document: doc as never,
     window: win as never,
     isTopFrame: true,
     resizeObserver: RO as never,
     ...(over.onError ? { onError: over.onError } : {}),
     ...(over.signal ? { signal: over.signal as never } : {}),
+    ...(signal ? { signal } : {}),
+    ...(over.trail ? { paintTrail: trail } : {}),
     onCompose: (areas) => {
+      signal?.sent();
       posts.push(areas as Array<{ top: number }>);
       if (over.pullsEachPost) {
         setTimeout(() => {
@@ -81,6 +115,7 @@ function page(
     doc,
     posts,
     pulls: () => pulls,
+    observe: () => resized(),
     resize: () => {
       for (const l of resizes) l({ type: 'resize' });
     },
@@ -385,6 +420,89 @@ describe('a pull that read something else than was last posted', () => {
     const rest = [p.posts.length, p.pulls()];
     await p.tick(10_000);
     expect([p.posts.length, p.pulls()]).toEqual(rest);
+  });
+});
+
+describe('a post the change gate did not make', () => {
+  it('a signal sent again: the next pull asks the gate', async () => {
+    const p = page({ signals: true });
+    await p.tick(10);
+    p.c.snapshot();
+    await p.tick(1000);
+    p.field(50);
+    p.observe();
+    await p.tick(101); // posted at 50, and not pulled
+    p.field(70);
+    p.observe();
+    await p.tick(101); // the gate takes 70, the post is withheld
+    p.field(50);
+    await p.tick(420); // the signal is sent again, with 50
+    p.observe(); // a check is waiting
+    expect(p.c.snapshot()).toMatchObject([{ top: 50 }]);
+    p.field(70);
+    await p.tick(1000);
+    expect(tops(p.posts.at(-1))).toContain(70);
+  });
+
+  it('the post that narrows the paint trail: the next pull asks the gate', async () => {
+    const p = page({ trail: true });
+    p.report();
+    p.c.snapshot();
+    await p.tick(1000);
+    p.observe();
+    await p.tick(1500);
+    p.c.snapshot();
+    p.frame(300);
+    p.observe();
+    await p.tick(101);
+    p.c.snapshot();
+    const n = p.posts.length;
+    await p.tick(480);
+    p.observe(); // a check is waiting
+    p.frame(500);
+    for (let i = 0; i < 95 && p.posts.length === n; i += 1) await p.tick(1);
+    expect(p.posts.length).toBe(n + 1); // the narrowing post, made of the frame at 500
+    await p.tick(40);
+    p.c.snapshot();
+    p.frame(300);
+    await p.tick(3000);
+    expect(p.posts.length).toBeGreaterThan(n + 1);
+    expect(p.c.snapshot()).toEqual(p.posts.at(-1));
+  });
+
+  it('what the paint trail adds is not a change: a pull of the same page runs no check', async () => {
+    const p = page({ trail: true });
+    p.report();
+    await p.tick(1000);
+    p.c.snapshot();
+    await p.tick(1500);
+    p.field(50);
+    p.observe();
+    await p.tick(101); // just posted, with the place it left still covered
+    expect(tops(p.posts.at(-1))).toContain(10);
+    const n = p.posts.length;
+    expect(tops(p.c.snapshot() as Array<{ top: number }>)).toContain(10);
+    await p.tick(200);
+    expect(p.posts.length).toBe(n); // no check was run for the pull
+    await p.tick(2000);
+    expect(p.posts.length).toBe(n + 1); // the narrowing post
+  });
+
+  it('a withheld post on a page with a reporting frame: the pull that answers it starts nothing', async () => {
+    let out = false;
+    const signal = { skip: () => out, sent: () => {}, pulled: () => {}, clear: () => {} };
+    const p = page({ signal });
+    p.report();
+    await p.check();
+    await p.check();
+    out = true;
+    p.field(50);
+    await p.check();
+    out = false;
+    const n = p.posts.length;
+    p.c.snapshot();
+    await p.tick(1000);
+    expect(p.posts.length).toBe(n);
   });
 });
 

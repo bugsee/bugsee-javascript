@@ -268,8 +268,9 @@ export interface ObscuringSource {
   invalidate(undelivered?: boolean): void;
   /** After a pull (#1061), which gave the host what the page shows now, `read` of it from this document. `moved`: that is another set than the
    *  host was last posted; undefined where the gate has moved on without a post, and is itself asked. Where the host may hold another set
-   *  than the gate, no check may take the page as unchanged, and one is run (a few in a row at most: see {@link CHASE_MAX}). Answers which. */
-  pulled(read: readonly SecureArea[], moved: boolean | undefined): boolean;
+   *  than the gate, no check may take the page as unchanged, and one is run (a few in a row at most: see {@link CHASE_MAX}). `aside`: the
+   *  last post was not a check's, so the gate is asked too. Answers which. */
+  pulled(read: readonly SecureArea[], moved: boolean | undefined, aside?: boolean): boolean;
   /** Post the set if it is not the one last posted. Arms no sample. */
   refresh(): void;
   /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
@@ -560,8 +561,9 @@ export function createObscuringSource(opts: {
     busy,
     moved,
     refresh,
-    pulled(read: readonly SecureArea[], moved: boolean | undefined): boolean {
-      if (!(moved ?? gateDiffers(read))) {
+    pulled(read: readonly SecureArea[], moved: boolean | undefined, aside?: boolean): boolean {
+      const stale = aside === true && lastSig !== undefined && gateDiffers(read);
+      if (!(stale || (moved ?? gateDiffers(read)))) {
         chased = 0;
         return false;
       }

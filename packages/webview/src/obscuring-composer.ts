@@ -1393,6 +1393,7 @@ export function createObscuringComposer(opts: {
           onCompose?.(out);
           pushed = set;
           skipped = false;
+          aside = true; // until the source's `onChange` says that this post was a check's
           cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
         }
@@ -2005,6 +2006,7 @@ export function createObscuringComposer(opts: {
         signal?.clear();
       }
       emit();
+      aside = false; // the gate holds what this post was made of
       if (failed) {
         signal?.clear();
       }
@@ -2093,6 +2095,8 @@ export function createObscuringComposer(opts: {
   let pushed: readonly SecureArea[] | undefined;
   /** Has a post been withheld since (a signal out that no pull has answered)? */
   let skipped = false;
+  /** Was the last post made by something else than the change gate (a re-signal, the paint trail)? The gate may hold another set then. */
+  let aside = false;
   /** A set as text; undefined where the page breaks serialising (the pull must not fail on it). */
   const written = (areas: readonly SecureArea[] | undefined): string | undefined => {
     try {
@@ -2123,7 +2127,7 @@ export function createObscuringComposer(opts: {
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
           // #1061. Where the gate and the host agree, this set is the one to compare the next pull's with
-          if (!source.pulled(ownAreas, skipped ? undefined : unlikePushed(set))) {
+          if (!source.pulled(ownAreas, skipped ? undefined : unlikePushed(set), aside)) {
             pushed = set;
           }
           skipped = false;
