@@ -724,12 +724,38 @@ const takesNothing = (records: readonly ReplacementRecord[]): boolean => {
 };
 
 /**
+ * Match the remembered adds against what is lost.
+ * (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
+ * (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
+ * bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
+ */
+const matchAdds = (mem: Memory, now: number): void => {
+  shadowBatchLeft = MAX_SHADOW_MATCH;
+  for (const entry of mem.adds.values()) {
+    matchEntry(mem, entry, now);
+  }
+};
+
+/**
  * `remember` and `trim` for a batch that removed nothing while nothing is lost, so that nothing is matched: the same entries in
  * the same order under the same bounds, decided at the same moment. A parser's batch brings thousands of nodes, of which the
  * books keep a few hundred; the others are not entered.
  */
 const enterArrivals = (mem: Memory, records: readonly ReplacementRecord[], now: number): void => {
   const listed: Added[] = [];
+  try {
+    listArrivals(listed, records, now);
+  } finally {
+    enterListed(mem, listed, now); // a record that throws part-way leaves what was read before it in the books
+  }
+};
+
+/** `listed` with what the batch added, in order. */
+const listArrivals = (
+  listed: Added[],
+  records: readonly ReplacementRecord[],
+  now: number,
+): void => {
   for (let r = 0; r < records.length; r += 1) {
     const record = records[r] as ReplacementRecord;
     if (record.type !== 'childList') {
@@ -744,6 +770,9 @@ const enterArrivals = (mem: Memory, records: readonly ReplacementRecord[], now: 
       }
     }
   }
+};
+
+const enterListed = (mem: Memory, listed: readonly Added[], now: number): void => {
   if (listed.length === 0) {
     return;
   }
@@ -778,7 +807,16 @@ const enterArrivals = (mem: Memory, records: readonly ReplacementRecord[], now: 
       arriving[arriving.length] = known;
     }
   }
-  trim(mem, arriving);
+  if (mem.lostParents.size === 0) {
+    trim(mem, arriving);
+    return;
+  }
+  // page code run by one of the reads above called in here and took a secret away: this batch is matched after all
+  for (const entry of arriving) {
+    mem.adds.set(entry.node, entry);
+  }
+  matchAdds(mem, now);
+  trim(mem);
 };
 
 /** Drop `entry` from the books (it expired). */
@@ -1148,13 +1186,7 @@ export function latchSensitiveReplacements(
     }
   }
   if (mem.lostParents.size > 0) {
-    // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
-    // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
-    // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
-    shadowBatchLeft = MAX_SHADOW_MATCH;
-    for (const entry of mem.adds.values()) {
-      matchEntry(mem, entry, now);
-    }
+    matchAdds(mem, now);
   }
   if (added) {
     trim(mem);

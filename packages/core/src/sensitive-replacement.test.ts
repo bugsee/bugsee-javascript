@@ -3580,6 +3580,44 @@ describe('a batch that takes nothing away leaves the books as entering each node
     });
   });
 
+  it('a node listed under two parents in one batch is remembered under the second', () => {
+    const [first, second] = [div(), div()];
+    const moved = input({ type: 'text' });
+    latchSensitiveReplacements([addition(first, moved), addition(second, moved)]);
+    latchSensitiveReplacements([removal(second, secret())]);
+    expect(isLatchedSensitiveInput(moved)).toBe(true);
+  });
+
+  it('a secret that page code takes away while the batch is being read still hands over to what the batch added', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const meddler = div();
+    meddler.querySelector = (() => {
+      meddler.querySelector = () => null;
+      latchSensitiveReplacements([removal(parent, secret())]); // a nested call, from a page's own method
+      return null;
+    }) as never;
+    latchSensitiveReplacements([addition(parent, next, meddler, ...many(1200))]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    expect(rememberedReplacementCount()).toBeLessThan(1150); // and the books are back within their bounds
+  });
+
+  it('a record that throws leaves what was read before it in the books', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const broken = {
+      type: 'childList',
+      addedNodes: [div()],
+      removedNodes: [] as unknown[],
+      get target(): unknown {
+        throw new Error('target');
+      },
+    };
+    expect(() => latchSensitiveReplacements([addition(parent, next), broken])).toThrow('target');
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
   it('an empty the books hold that has an input by the time it would be pushed out is kept as one that has', () => {
     const out = bothWays((enter) => {
       const [parent, other] = [div(), div()];
