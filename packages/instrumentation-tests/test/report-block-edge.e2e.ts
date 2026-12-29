@@ -14,7 +14,7 @@
 // never came back would leave `/state` at `running`).
 import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 import { bundleWorkerEntry } from './edge-bundle';
@@ -58,16 +58,15 @@ describe.each(
     const script = await bundleWorkerEntry(
       fileURLToPath(new URL(`../app/${target.file}`, import.meta.url)),
     );
-    mf = new Miniflare({
-      modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
-      compatibilityFlags: [...target.flags],
-      compatibilityDate: '2026-07-01',
-      // The fixture's console output IS the captured data (hundreds of thousands of lines): drained, not echoed to this process.
-      handleRuntimeStdio: (stdout: NodeJS.ReadableStream, stderr: NodeJS.ReadableStream) => {
-        stdout.resume();
-        stderr.resume();
-      },
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
+        compatibilityFlags: [...target.flags],
+        compatibilityDate: '2026-07-01',
+        // The fixture's console output IS the captured data (hundreds of thousands of lines): drained, not echoed to this process.
+        handleStructuredLogs: () => {},
+      }),
+    );
     await mf.ready;
   }, 120_000);
   afterAll(async () => {

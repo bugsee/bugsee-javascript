@@ -5,7 +5,7 @@
 // that generated its session id there turned the build green and every route into a 500 (or a Worker that
 // would not start at all). Only a real workerd enforces that rule; @edge-runtime/vm does not.
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 import { bundleWorkerEntry } from './edge-bundle';
@@ -28,13 +28,14 @@ describe.each(
       '__COLLECTOR__',
       collector.url,
     );
-    mf = new Miniflare({
-      // Explicit modules, as wrangler passes them (a `script` string makes Miniflare statically analyse the
-      // bundle and reject the SDK's deliberately dynamic `cloudflare:workers` specifier).
-      modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
-      compatibilityFlags: ['nodejs_compat'],
-      compatibilityDate: '2026-07-01',
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        // Explicit modules, as wrangler passes them.
+        modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
+        compatibilityFlags: ['nodejs_compat'],
+        compatibilityDate: '2026-07-01',
+      }),
+    );
     await mf.ready;
   }, 120_000);
 

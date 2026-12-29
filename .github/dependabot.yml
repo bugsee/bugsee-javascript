@@ -30,10 +30,13 @@ updates:
     # against `@opentelemetry/sdk-trace` 3.x, while the published packages' dev copies stay on 2.x. Dependabot takes
     # the LOWEST version of a dependency across the workspace as the current one and writes its update into every
     # manifest, so with majors ignored it moved this package from 3.x DOWN to 2.x
-    # (#1017). Bump it by hand.
+    # (#1017). Bump it by hand. `packages/nuxt5-e2e` and `packages/nuxt5-nitro2-e2e` are held out likewise: they pin
+    # a Nuxt 5 alpha while the other Nuxt packages are on 4.x, so a 4.x update could be written over the alpha.
     exclude-paths:
       - 'packages/nuxt4-legacy-e2e/**'
       - 'dev-packages/otel3-compat/**'
+      - 'packages/nuxt5-e2e/**'
+      - 'packages/nuxt5-nitro2-e2e/**'
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -66,6 +69,9 @@ updates:
         update-types: ['version-update:semver-major']
       # @bugsee/nuxt declares `@nuxt/kit >= 3`; the dev copy is what proves the v3 path.
       - dependency-name: '@nuxt/kit'
+        update-types: ['version-update:semver-major']
+      # Nuxt 5 is an alpha with its own harness (`nuxt5-e2e`); drop this once Nuxt 5 is stable.
+      - dependency-name: 'nuxt'
         update-types: ['version-update:semver-major']
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']

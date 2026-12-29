@@ -10,7 +10,7 @@
 // entirely. No test caught it because no test in the repo had ever run on workerd — @edge-runtime/vm has
 // no RPC and no Durable Objects at all.
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 import { bundleWorkerEntry } from './edge-bundle';
@@ -24,16 +24,18 @@ describe('instrumented Durable Object methods stay callable over RPC', () => {
   beforeAll(async () => {
     collector = await startMockCollector();
     const script = await bundleWorkerEntry(entry);
-    mf = new Miniflare({
-      modules: true,
-      script,
-      // Required by @bugsee/cloudflare: AsyncLocalStorage is reachable only through node:async_hooks on
-      // workerd.
-      compatibilityFlags: ['nodejs_compat'],
-      compatibilityDate: '2026-07-01',
-      durableObjects: { COUNTER: 'Counter' },
-      bindings: { BUGSEE_ENDPOINT: collector.url },
-    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: true,
+        script,
+        // Required by @bugsee/cloudflare: AsyncLocalStorage is reachable only through node:async_hooks on
+        // workerd.
+        compatibilityFlags: ['nodejs_compat'],
+        compatibilityDate: '2026-07-01',
+        durableObjects: { COUNTER: 'Counter' },
+        bindings: { BUGSEE_ENDPOINT: collector.url },
+      }),
+    );
     await mf.ready;
   }, 120_000);
 
