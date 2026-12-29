@@ -16,7 +16,7 @@
     "@bugsee/vite-plugin": "workspace:*"
   },
   "devDependencies": {
-    "nuxt": "^4.7.1",
+    "nuxt": "^5.0.0-alpha.1",
     "tsx": "4.23.16",
     "vitest": "^4.1.12"
   }

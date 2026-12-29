@@ -115,6 +115,6 @@
   "devDependencies": {
     "@nuxt/kit": "^3.21.11",
     "nitropack": "^2.14.0",
-    "nuxt": "^4.7.1"
+    "nuxt": "^5.0.0-alpha.1"
   }
 }
