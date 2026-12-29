@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 // handlers an `event.platform`, so @bugsee/sveltekit/edge must reach `waitUntil` through `cloudflare:workers`.
 // The collector port is only known at test time: it is baked in at build time.
 export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter() })],
+  plugins: [sveltekit({ adapter: adapter({ inspectorPort: false }) })],
   define: { __BUGSEE_ENDPOINT__: JSON.stringify(process.env.BUGSEE_ENDPOINT ?? '') },
   ssr: { noExternal: [/@bugsee\//, 'bugsee'] },
 });

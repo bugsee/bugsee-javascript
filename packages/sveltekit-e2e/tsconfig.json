@@ -10,7 +10,8 @@
     "test/**/*.ts",
     "vitest.config.ts",
     "vite.config.ts",
-    "cloudflare/**/*.ts"
+    "cloudflare/**/*.ts",
+    "cloudflare9/vite.config.ts"
   ],
   "exclude": ["node_modules", ".svelte-kit", "cloudflare/.svelte-kit", "cloudflare/.wrangler"]
 }
