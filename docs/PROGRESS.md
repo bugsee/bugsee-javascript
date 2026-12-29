@@ -8,11 +8,11 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-28 — the WebView switch release is commit `486a48545`
 
-Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025, #1043, #1047, #1049, #1050, #1051, #1053, #1054, #1056, #1058, #1059, #1063, #1064 and #1065. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025, #1043, #1047, #1049, #1050, #1051, #1053, #1054, #1056, #1058, #1059, #1063, #1064, #1065 and #1067. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
 
 ## 2026-12-29 — where the WebView switch stands
 
-The goal is page speed close to today's mobile scripts. In work: a single search of the page, and writing resource rows in portions. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
+The goal is page speed close to today's mobile scripts. In work: a single search of the page. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
 
 ## 2026-12-29 — webview: a field briefly moved during two pulls is covered again (#1061, PR #1065)
 
@@ -33,6 +33,7 @@ Two native pulls more than two frames apart, while a field was briefly somewhere
 - #1053: the replacement latch drops its oldest entries without rescanning the map (5,000 rows, Chromium 6x: load 774 to 748 ms, measured before the last limit on the iterator).
 - #1058: a body whose length already exceeds the size limit is not measured byte by byte (100 KB fetch, Chromium 6x, per request: 4.23 to 3.60 ms).
 - #1059: less work per mutation record in two loops; not timed on their own.
+- #1067: after `load`, resource rows are written in portions sized by time (one, then more while the idle deadline allows, at most 8), and the compound secret-key pattern runs only for keys ending `key`, `keyid` or `code` (redaction unchanged, pinned by a test). Desktop Chromium at 6x, 10 images: first portion about 14 to 10 ms.
 
 ## 2026-12-29 — webview: a frame with nothing to hide no longer masks the page (#780, PR #1047)
 
