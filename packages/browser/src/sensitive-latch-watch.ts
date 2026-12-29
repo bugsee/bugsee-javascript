@@ -138,12 +138,29 @@ const latchNow = (watch: Watch): void => {
   }
 };
 
-/** Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see. */
+/** The platform's `getRootNode`, as this script found it. */
+const platformRootNode = hostRead(
+  () =>
+    (globalThis as { Node?: { prototype: { getRootNode?: unknown } } }).Node?.prototype.getRootNode,
+);
+/** No target: not one a record can have. */
+const NONE = {};
+
+/**
+ * Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see.
+ *
+ * A parser appends runs of children to one parent, so a target equal to the previous record's is not asked again. Only where
+ * its `getRootNode` is the platform's: between the two records then runs nothing but platform code (the record's `target` and
+ * that method), so nothing can have moved the node. A method of its own (a polyfill, a page) is asked every time.
+ */
 const allInTree = (target: object, records: readonly WatchRecord[]): boolean => {
   try {
+    let same: unknown = NONE;
     for (let r = 0; r < records.length; r += 1) {
       const node = (records[r] as { target?: unknown }).target as { getRootNode(): unknown };
+      if (node === same) continue;
       if (node.getRootNode() !== target) return false;
+      same = node.getRootNode === platformRootNode ? node : NONE;
     }
     return true;
   } catch {

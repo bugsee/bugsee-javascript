@@ -16,6 +16,20 @@ const listed = vi.hoisted(() => {
   return lengths;
 });
 
+/** Stand-in platform `Node`: its `getRootNode` answers `root` and lists who was asked. */
+const platform = vi.hoisted(() => {
+  const asked: unknown[] = [];
+  class Node {
+    root: unknown;
+    getRootNode(): unknown {
+      asked.push(this);
+      return this.root;
+    }
+  }
+  (globalThis as { Node?: unknown }).Node = Node;
+  return { asked, Node };
+});
+
 type Rec = { attributeName: string; oldValue: string | null; target: unknown };
 
 /** A controllable MutationObserver: `deliver` is the microtask callback, `pending` what `takeRecords` hands over. */
@@ -623,6 +637,78 @@ describe('coverSensitiveLatch (#909)', () => {
     expect(isSensitiveInput(next)).toBe(true);
     cover.release();
     w.release();
+  });
+
+  /** A platform node in the tree of `root`. */
+  const nodeIn = (root: unknown) => Object.assign(new platform.Node(), { root });
+  /** One delivery while covered: a swap, then a record on each of `targets`. Kept (not latched) if all are in the tree. */
+  const covered = (targets: (tree: object) => unknown[]) => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    const list = targets(w.target);
+    (records[0] as { target: unknown }).target = list[0];
+    for (let i = 1; i < list.length; i += 1) {
+      (records as unknown[]).push({ type: 'childList', target: list[i] });
+    }
+    platform.asked.length = 0;
+    w.observer.deliver(records);
+    const kept = !isSensitiveInput(next);
+    const asked = [...platform.asked];
+    cover.release();
+    w.release();
+    return { kept, asked, list };
+  };
+
+  it('asks a platform node where it is once for records that follow each other', () => {
+    const { kept, asked, list } = covered((tree) => {
+      const a = nodeIn(tree);
+      const b = nodeIn(tree);
+      return [a, a, a, b, b, a];
+    });
+    expect(kept).toBe(true);
+    expect(asked).toEqual([list[0], list[3], list[5]]);
+  });
+
+  it.each([
+    ['in a shadow root', {}],
+    ['detached', undefined],
+  ])('latches at once when a target %s follows a run of one inside', (_, root) => {
+    const { kept } = covered((tree) => {
+      const inside = nodeIn(tree);
+      return [inside, inside, nodeIn(root)];
+    });
+    expect(kept).toBe(false);
+  });
+
+  it('asks a node with its own `getRootNode` for every record, as the answer may change', () => {
+    let calls = 0;
+    const { kept } = covered((tree) => {
+      const node = { getRootNode: () => (++calls < 3 ? tree : {}) };
+      return [node, node, node];
+    });
+    expect(calls).toBe(3);
+    expect(kept).toBe(false);
+  });
+
+  it('asks a platform node again after another node’s own method has run', () => {
+    let inside = true;
+    const { kept } = covered((tree) => {
+      const a = nodeIn(tree);
+      const moving = {
+        getRootNode: () => {
+          if (inside) a.root = {}; // what a page's own method may do
+          inside = false;
+          return tree;
+        },
+      };
+      return [a, moving, a];
+    });
+    expect(kept).toBe(false);
+  });
+
+  it.each([undefined, null])('latches at once a delivery whose first target is %s', (target) => {
+    expect(covered(() => [target]).kept).toBe(false);
   });
 
   it('puts the observer, once, on each root the coverer follows', () => {
