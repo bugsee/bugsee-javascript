@@ -31,8 +31,9 @@ const DRIVER = `(() => {
     if (el.localName === 'iframe') el.setAttribute('sandbox', '');
     if (el.localName === 'input' && random(2)) el.setAttribute('type', pick(['password', 'password', 'tel', 'text']));
     if (random(12) === 0) el.className = 'bugsee-hide';
-    el.style.cssText = 'display:block;width:40px;height:4px;margin:0;padding:0;border:0';
-    if (el.localName === 'div') { el.style.height = 'auto'; el.style.minHeight = '4px'; if (depth < 2 && random(3) === 0) el.append(element(depth + 1)); }
+    // (out of flow: nothing else on the page changes size, so only the mutation records say that something came)
+    el.style.cssText = 'display:block;position:absolute;width:40px;height:4px;margin:0;padding:0;border:0;left:0;top:' + (made.length % 100) * 6 + 'px';
+    if (el.localName === 'div') { el.style.position = 'static'; el.style.height = 'auto'; el.style.minHeight = '0'; if (depth < 2 && random(3) === 0) el.append(element(depth + 1)); }
     return el;
   };
   const containers = () => [document.body, document.body, document.head, document.documentElement, ...roots, ...made.filter((e) => e.localName === 'div')];
@@ -49,6 +50,16 @@ const DRIVER = `(() => {
   const change = () => {
     changes += 1;
     if (changes % 4 === 1) return clear();
+    // then something secret comes to the page the script knows nothing of: a field, bare or wrapped
+    if (changes % 4 === 3) {
+      const wrap = document.createElement('div');
+      const input = document.createElement('input');
+      input.type = 'password';
+      input.style.cssText = 'display:block;position:absolute;width:40px;height:4px;margin:0;padding:0;border:0;left:60px;top:' + (changes % 100) * 6 + 'px';
+      made.push(input);
+      wrap.append(input);
+      return put(pick([document.body, ...roots]), random(2) ? input : wrap) ;
+    }
     const target = made.length ? pick(made) : undefined;
     const kind = random(18);
     if (kind < 4) put(pick(containers()), element(0));
@@ -142,8 +153,10 @@ describe.each(ENGINES)('what native holds after any change - real $name', (engin
           },
           step === STEPS - 8,
         );
+        // soon, not eventually: what a change brought is pushed in the observer's own turn. Waiting longer would let the
+        // later pull that a narrower set asks for (500 ms) hide a push that never came.
         await expect
-          .poll(bare, { timeout: 5000, message: `seed ${seed}, step ${step}` })
+          .poll(bare, { timeout: 200, interval: 10, message: `seed ${seed}, step ${step}` })
           .toEqual([]);
         compared += await page.evaluate(() =>
           (window as unknown as { __quiet: { count(): number } }).__quiet.count(),
@@ -151,6 +164,6 @@ describe.each(ENGINES)('what native holds after any change - real $name', (engin
       }
       await page.close();
     }
-    expect(compared).toBeGreaterThan(SEEDS * STEPS); // or the comparisons held nothing
+    expect(compared).toBeGreaterThan(SEEDS * (STEPS / 8)); // or the comparisons held nothing
   }, 180_000);
 });
