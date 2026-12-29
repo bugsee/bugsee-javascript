@@ -69,6 +69,8 @@ Notes for Electron 45 and later:
 
 An unhandled rejection does not end an Electron main process, and the SDK does not change that: it reports the rejection and the app keeps running. When the app has no `unhandledRejection` listener of its own, `process.exitCode` is set to 1, as Electron does without the SDK.
 
+An uncaught exception in the main process still shows Electron's "A JavaScript error occurred in the main process" dialog when your app has no `uncaughtException` listener of its own, as without the SDK. It comes when Electron would have shown it, with the report already filed: with the default file store and `recover` on, a report survives the app being ended from the dialog and is sent on the next start. The time the dialog is open is not reported as a main-thread hang; a hang before the crash or after the dialog still is. There is no dialog where `process` is frozen or something else has replaced `process.listenerCount`.
+
 A utility process running `@bugsee/node` is left as Electron has it too. Since Electron 37 it survives an unhandled rejection, with `process.exitCode` set to 1 as above and nothing raised as `uncaughtException`; on Electron 36 and earlier the rejection ends it, or reaches its `uncaughtException` listener, as in Node by default. It ignores `--unhandled-rejections` on its command line on every version. `NODE_OPTIONS`, before Electron 37, applies as far as Electron leaves it in the process: Electron removes the option in a packaged app, and on macOS before 34.4 and 35.1 in every utility process. The SDK follows the same rules.
 
 ## Native crashes: where the dumps are read from
@@ -98,7 +100,7 @@ If you pass `app` to `launchMain`, the main process also reports what Electron c
 - A `child_process_gone` system event (`{ type, reason, exitCode, name, serviceName }`, the last two when Electron supplies them; `serviceName` is e.g. `network.mojom.NetworkService`) when a GPU or utility process exits, including a normal exit (`reason: 'clean-exit'`), so filter on `reason` if you only want crashes. It is recorded only while `captureSystemEvents` is on, and the `child-process-gone` listener is removed again by `client.stop()`.
 - `environment.hardware.gpu` from `app.getGPUInfo(gpuInfoType)` (`'basic'` by default). A usable result is kept; a failed read, or a different `gpuInfoType` on a later launch, asks again.
 
-A `relaunch()` from `@bugsee/node` or `@bugsee/bugsee` is not Electron-aware: after it `hardware.gpu` is still served, but `app_metrics`, `child_process_gone` and the power (including `thermal_state` and `cpu_speed_limit`), display and window telemetry below stop until `launchMain` runs again.
+A `relaunch()` from `@bugsee/node` or `@bugsee/bugsee` is not Electron-aware: after it an uncaught exception no longer shows Electron's error dialog, `hardware.gpu` is still served, but `app_metrics`, `child_process_gone` and the power (including `thermal_state` and `cpu_speed_limit`), display and window telemetry below stop until `launchMain` runs again.
 
 ## Power, display and window telemetry
 
