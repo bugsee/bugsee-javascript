@@ -110,6 +110,17 @@ const hasFrameScript = (doc: unknown): boolean => {
     return false;
   }
 };
+/** The script's probe as stamped on its document; `stopped` marks one whose script stopped. */
+type FrameProbe = (() => boolean) & { stopped?: true };
+/** Is the script that stamped this document STOPPED (a deaf one is not)? Its stamp is deleted, or, where the page froze the document, marked. */
+const scriptStopped = (doc: unknown): boolean => {
+  try {
+    const probe = (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] as FrameProbe | undefined;
+    return probe === undefined || probe.stopped === true;
+  } catch {
+    return true; // unreadable: the takeover rules only mask more
+  }
+};
 let instanceCounter = 0;
 const DateNow = (): number => Date.now();
 /** A top frame's repeat of an EMPTY set is re-posted at most this often (#911). */
@@ -1696,8 +1707,7 @@ export function createObscuringComposer(opts: {
           selfWindow: win,
           // a script reported from this document and its stamp is gone: it was stopped (one that only went deaf keeps it)
           ...(opts.takeover === true ||
-          (scriptedDocs.get(win as object) === doc &&
-            (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] === undefined)
+          (scriptedDocs.get(win as object) === doc && scriptStopped(doc))
             ? { takeover: true }
             : {}),
           ...(opts.mutationObserver !== undefined
@@ -2062,7 +2072,7 @@ export function createObscuringComposer(opts: {
           win.addEventListener(FRAME_PING, ear);
           unstamp?.(); // a restart: never two stamps
           const rec = document as unknown as Record<symbol, unknown>;
-          rec[FRAME_SCRIPT_STAMP] = (): boolean => {
+          const probe: FrameProbe = (): boolean => {
             if (!live) {
               return false;
             }
@@ -2070,8 +2080,10 @@ export function createObscuringComposer(opts: {
             win.dispatchEvent?.(newEvent(document, FRAME_PING));
             return heard;
           };
+          rec[FRAME_SCRIPT_STAMP] = probe;
           unstamp = (): void => {
             live = false; // first: whatever fails below, a stopped script never speaks for the document again
+            probe.stopped = true; // the stamp may outlive the `delete` (a frozen document)
             try {
               delete rec[FRAME_SCRIPT_STAMP];
             } finally {

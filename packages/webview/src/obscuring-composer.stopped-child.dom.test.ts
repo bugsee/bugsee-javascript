@@ -475,6 +475,40 @@ describe('a takeover of a document that holds frames it cannot read (#1000)', ()
     }
   });
 
+  it('a stopped script whose stamp cannot be deleted (a frozen document) is taken over by the same rules', async () => {
+    const { inner, script, last } = page();
+    const { own } = script();
+    await settle();
+    const child = await nested(inner, inner.defaultView as Window);
+    child.report();
+    await settle();
+    expect(last()).not.toContainEqual(expect.objectContaining(box));
+    Object.freeze(inner);
+    own.stop();
+    await settle();
+    expect(last()).toContainEqual(expect.objectContaining(box));
+  });
+
+  it('a stamp the page made unreadable counts as stopped: the frame is read, by the takeover rules', async () => {
+    const { inner, script, fields, last } = page();
+    script();
+    await settle();
+    const child = await nested(inner, inner.defaultView as Window);
+    child.report();
+    await settle();
+    Object.defineProperty(inner, Symbol.for('__bugsee_frame_script'), {
+      configurable: true,
+      get: () => {
+        throw new Error('page');
+      },
+    });
+    password(inner, 100);
+    document.body.appendChild(document.createElement('div'));
+    await settle();
+    expect(fields()).toBeGreaterThanOrEqual(2);
+    expect(last()).toContainEqual(expect.objectContaining(box));
+  });
+
   it('CONTROL: an ordinary start takes a frame already there for loaded, blank or not', async () => {
     const frame = document.body.appendChild(document.createElement('iframe'));
     frame.setAttribute('src', 'https://other.example/slow');

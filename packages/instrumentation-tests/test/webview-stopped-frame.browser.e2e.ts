@@ -204,28 +204,36 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
     }
   }, 60_000);
 
-  it('a stopped frame holding a scripted one of another origin: that one is masked whole, never bare', async () => {
-    const page = await boot('same', '/outer');
-    try {
-      const middle = page.frames()[1] as Frame;
-      await settled(page, [field(10), field(10, 2)]);
-      await quiet(page);
-      const from = (await pushes(page)).length;
-      await stopFrame(middle);
-      const leaf = expect.objectContaining({ type: 'hidden', left: 100, top: 160, bottom: 360 });
-      await pushed(page, [field(10), leaf]);
-      await page.waitForTimeout(600);
-      expect(await snapshot(page)).toEqual([field(10), leaf]);
-      // every push after the stop covers the leaf's field (110,170 to 210,200)
-      for (const set of (await pushes(page)).slice(from)) {
-        const covers = (a: Area) =>
-          a.left <= 110 && a.top <= 170 && a.right >= 210 && a.bottom >= 200;
-        expect(set.some(covers)).toBe(true);
+  it.each([
+    ['', false],
+    [' (its document frozen by the page: the stamp cannot be deleted)', true],
+  ] as const)(
+    'a stopped frame holding a scripted one of another origin%s: that one is masked whole, never bare',
+    async (_name, frozen) => {
+      const page = await boot('same', '/outer');
+      try {
+        const middle = page.frames()[1] as Frame;
+        await settled(page, [field(10), field(10, 2)]);
+        await quiet(page);
+        const from = (await pushes(page)).length;
+        if (frozen) await middle.evaluate(() => void Object.freeze(document));
+        await stopFrame(middle);
+        const leaf = expect.objectContaining({ type: 'hidden', left: 100, top: 160, bottom: 360 });
+        await pushed(page, [field(10), leaf]);
+        await page.waitForTimeout(600);
+        expect(await snapshot(page)).toEqual([field(10), leaf]);
+        // every push after the stop covers the leaf's field (110,170 to 210,200)
+        for (const set of (await pushes(page)).slice(from)) {
+          const covers = (a: Area) =>
+            a.left <= 110 && a.top <= 170 && a.right >= 210 && a.bottom >= 200;
+          expect(set.some(covers)).toBe(true);
+        }
+      } finally {
+        await page.close();
       }
-    } finally {
-      await page.close();
-    }
-  }, 60_000);
+    },
+    60_000,
+  );
 
   it('a stopped frame holding one still loading: that one stays masked', async () => {
     const page = await boot('same');
