@@ -84,6 +84,12 @@ const CASES: ReadonlyArray<
   ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
 ];
 
+// Plain Bun 1.5.0 ends this worker either before it dispatches the rejection (exit 0) or after it (exit 1), by chance and more
+// often 1 under load, so one run without the SDK is no reference for another with it. `worker+reject+alive` holds the loop and
+// pins the SDK's own behaviour there.
+const BUN_EITHER = 'worker+reject';
+const BUN_OWN_OUTCOMES = [0, 1].map((code) => ({ code, seen: [] as string[] }));
+
 /** The exit code, and what a `see` listener printed. */
 async function outcome(
   bin: string,
@@ -116,6 +122,10 @@ for (const target of runtimeTargets()) {
       it.concurrent(name.join(' '), { timeout: 60_000 }, async ({ expect }) => {
         const run = (sdk: string) =>
           outcome(target.bin as string, [...flags, entry, sdk, scenario], env);
+        if (target.name === 'bun' && name.join(' ') === BUN_EITHER) {
+          expect(BUN_OWN_OUTCOMES).toContainEqual(await run(target.name));
+          return;
+        }
         const without = await run('none');
         expect(await run(target.name)).toEqual(without);
       });

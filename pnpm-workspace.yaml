@@ -64,8 +64,8 @@ overrides:
   js-yaml@4: ^4.3.2
   # GHSA-28wg-ghj8-5hjv (via @size-limit/esbuild); drop when it requires >=5.1.16.
   nanoid@5: ^5.1.16
-  # ws unbounded pong DoS (via miniflare, jsdom); drop when they require >=8.23.0.
-  ws@8: ^8.23.1
+  # ws DoS advisories, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 among them (via miniflare, jsdom and others); drop when they require >=8.23.4.
+  ws@8: ^8.23.4
   # minimatch escape()/globparts advisories (via @microsoft/api-extractor, @stryker-mutator/core, readdir-glob); drop when they require >=11.0.8.
   minimatch@10: ^11.0.8
   # GHSA-86w9-cpqp-85rv, GHSA-9qhm-wq3j-j774 et al. (via listhen); drop when listhen requires >=1.5.0.

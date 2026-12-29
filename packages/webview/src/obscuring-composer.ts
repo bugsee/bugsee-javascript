@@ -110,6 +110,17 @@ const hasFrameScript = (doc: unknown): boolean => {
     return false;
   }
 };
+/** The script's probe as stamped on its document; `stopped` asks whether its script stopped. */
+type FrameProbe = (() => boolean) & { stopped?: () => boolean };
+/** Is the script that stamped this document STOPPED (a deaf one is not)? Its stamp is deleted, or, where the page froze the document, says so. */
+const scriptStopped = (doc: unknown): boolean => {
+  try {
+    const probe = (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] as FrameProbe | undefined;
+    return probe === undefined || probe.stopped?.() === true;
+  } catch {
+    return true; // unreadable: the takeover rules only mask more
+  }
+};
 let instanceCounter = 0;
 const DateNow = (): number => Date.now();
 /** A top frame's repeat of an EMPTY set is re-posted at most this often (#911). */
@@ -235,6 +246,9 @@ export function createObscuringComposer(opts: {
   maskSilentFrames?: boolean;
   /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
   selfWindow?: unknown;
+  /** A parent-side reader of a document whose own script was stopped, or of a frame inside one: what that script had heard from its
+   *  nested frames is unknown, so one that cannot be read is masked whole until it reports. */
+  takeover?: boolean;
   /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
   signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
   /** Where a collection/compose failure is reported. */
@@ -656,6 +670,16 @@ export function createObscuringComposer(opts: {
   let postSeq = 0;
   /** Set once this document said goodbye (pagehide): it posts nothing more (a page's own later `pagehide` listener may still change the DOM), until restored from the bfcache. */
   let farewell = false;
+  /** Tell the parent this script says no more: its document is leaving, or it was stopped. */
+  const sayGoodbye = (): void => {
+    try {
+      if (window !== undefined) {
+        windowParent(window)?.postMessage({ [BYE_KEY]: BUBBLE_VERSION, n: instance }, '*');
+      }
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
   const nextSeq = (): number => {
     postSeq += 1;
     return postSeq;
@@ -1283,8 +1307,11 @@ export function createObscuringComposer(opts: {
   };
 
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
+  /** A takeover reader publishes nothing until `start()` has attached and marked everything: a push made part way would leave bare
+   *  what the areas it replaces covered. */
+  let marking = false;
   const emit = (): void => {
-    if (stopped) {
+    if (stopped || marking) {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     if (signal?.skip() === true) {
@@ -1470,8 +1497,17 @@ export function createObscuringComposer(opts: {
       if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
-            if (attachments.isCurrent(win, documentOf(win))) {
+            const doc = documentOf(win);
+            if (attachments.isCurrent(win, doc)) {
               break; // a late one (another process): the parent already reads the document shown now, and nothing would lift the mask on a page that stays as it is
+            }
+            // the document the script reported from, still shown, and no script answering on it: it was stopped, not unloaded (a `pagehide`
+            // keeps the stamp), so it is read from here at once. Unreadable, or under `maskSilentFrames`, nothing attaches: masked below
+            if (doc !== undefined && areasDoc.get(win as object) === doc && !hasFrameScript(doc)) {
+              syncAttachments();
+              if (attachments.isCurrent(win, doc)) {
+                break;
+              }
             }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
@@ -1669,6 +1705,11 @@ export function createObscuringComposer(opts: {
           isTopFrame: false,
           shadow: tracker,
           selfWindow: win,
+          // a script reported from this document and its stamp is gone: it was stopped (one that only went deaf keeps it)
+          ...(opts.takeover === true ||
+          (scriptedDocs.get(win as object) === doc && scriptStopped(doc))
+            ? { takeover: true }
+            : {}),
           ...(opts.mutationObserver !== undefined
             ? { mutationObserver: opts.mutationObserver }
             : {}),
@@ -2015,6 +2056,7 @@ export function createObscuringComposer(opts: {
       signal?.clear();
     },
     start(): void {
+      marking = opts.takeover === true;
       emptySentAt = undefined;
       framesDirty = true; // what a frame holds is unknown until the next lookup
       lastFocused = '';
@@ -2030,7 +2072,7 @@ export function createObscuringComposer(opts: {
           win.addEventListener(FRAME_PING, ear);
           unstamp?.(); // a restart: never two stamps
           const rec = document as unknown as Record<symbol, unknown>;
-          rec[FRAME_SCRIPT_STAMP] = (): boolean => {
+          const probe: FrameProbe = (): boolean => {
             if (!live) {
               return false;
             }
@@ -2038,6 +2080,9 @@ export function createObscuringComposer(opts: {
             win.dispatchEvent?.(newEvent(document, FRAME_PING));
             return heard;
           };
+          // asked, never written at stop(): the stamp may outlive the `delete` (a frozen document), and the page may freeze the probe
+          probe.stopped = (): boolean => !live;
+          rec[FRAME_SCRIPT_STAMP] = probe;
           unstamp = (): void => {
             live = false; // first: whatever fails below, a stopped script never speaks for the document again
             try {
@@ -2056,7 +2101,11 @@ export function createObscuringComposer(opts: {
           const first = queryAll<ComposerElement>(document, 'iframe');
           for (let i = 0; i < first.length; i += 1) {
             const el = first[i] as ComposerElement;
-            if (!awaited.has(el)) {
+            // A takeover comes while the page is running: one still on its initial document has not loaded.
+            const blank =
+              opts.takeover === true &&
+              (el as { contentDocument?: Document | null }).contentDocument?.URL === 'about:blank';
+            if (!awaited.has(el) && !blank) {
               settled.add(el); // (on a restart: one already pending stays so)
             }
           }
@@ -2134,11 +2183,7 @@ export function createObscuringComposer(opts: {
               return; // a page-made (synthetic) pagehide must not silence this frame, only the browser's own does
             }
             farewell = true;
-            try {
-              windowParent(window)?.postMessage({ [BYE_KEY]: BUBBLE_VERSION, n: instance }, '*');
-            } catch (error) {
-              reportCompose(error);
-            }
+            sayGoodbye();
           };
           const onShow = (event: unknown): void => {
             const e = event as { persisted?: unknown; isTrusted?: unknown } | undefined;
@@ -2219,13 +2264,19 @@ export function createObscuringComposer(opts: {
         // attached — native stood its own masking down and every SUB-FRAME became invisible, with nothing
         // able to detect it. Degrade to masking the whole frame instead.
         startFailed = true;
+        marking = false; // what a takeover held back posts again: a reader that failed must not stay silent
         onError?.(error);
         failClosed();
         return;
       }
       startFailed = false;
+      rootsAreLate = opts.takeover === true; // then its shadow roots are covered at their first hook too
       syncAttachments(); // the child frames already in the page
+      if (rootsAreLate) {
+        coverLoaded(document as unknown as QueryRoot);
+      }
       rootsAreLate = true;
+      marking = false;
       holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
@@ -2233,6 +2284,9 @@ export function createObscuringComposer(opts: {
       emit();
     },
     stop(): void {
+      // this window's own script, running until now, which a parent has heard from and which no `pagehide` has spoken for
+      // (asked of the script's own state: where the page froze the document it has no stamp)
+      const spoke = !stopped && opts.selfWindow === undefined && postSeq > 0 && !farewell; // only a sub-frame posts
       stopped = true;
       endHold?.();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
@@ -2245,6 +2299,9 @@ export function createObscuringComposer(opts: {
         // a frozen document: nothing more to take back
       }
       unstamp = undefined;
+      if (spoke) {
+        sayGoodbye(); // after the stamp is gone: the parent tells a stop from a document leaving by it
+      }
       attachments.stopAll();
       try {
         for (const root of shadow.all() as unknown as Array<{
