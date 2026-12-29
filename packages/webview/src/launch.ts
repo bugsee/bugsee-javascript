@@ -30,6 +30,7 @@ import {
   createSystemEventsProvider,
   createSystemTracesProvider,
   createTraceSuppression,
+  deferredWrites,
   deriveRefreshMs,
   installNetworkCapture,
   resolveResourceTimingInstall,
@@ -91,6 +92,7 @@ import {
   WeakMapPrototypeSet,
   withGuardedOnError,
 } from '@bugsee/util';
+import { type AfterLoadWindow, createAfterLoadScheduler } from './after-load';
 import {
   createCaptureSwitches,
   gateCaptureProvider,
@@ -972,6 +974,9 @@ function launchCore(
   const hostOwned = createTraceSuppression({ host: WEBVIEW_HOST_OWNED_TRACES });
   // Runtime capture switches native drives over `control.config.capture` (ANDed with the launch options). Masking has no entry.
   const switches = createCaptureSwitches(options.onError);
+  // Writes the resource rows still waiting for `load` and idle time (bound below, with the network capture): whenever the stream
+  // is about to stop taking them, or a report is about to cross.
+  let flushQueuedRows = (): void => {};
   const control = createBridgeControl({
     onCapture: (capture) => switches.apply(capture),
     onHostOwned: (names) => hostOwned.setLayer('host', names),
@@ -987,10 +992,12 @@ function launchCore(
     reportTrigger: options.reportTrigger ?? false,
     onCommand: (command) => {
       if (command === 'pause') {
+        flushQueuedRows();
         paused = true;
       } else if (command === 'resume') {
         paused = false;
       } else if (command === 'flush') {
+        flushQueuedRows();
         // native calls flush before capturing a frame / opening a report so the timeline is current; it awaits
         // the client's pending work (and will additionally drain the capture batch once batching lands).
         void publicClient.flush();
@@ -1050,6 +1057,7 @@ function launchCore(
         return Promise.resolve({ ok: false });
       }
       handedOn += 1;
+      flushQueuedRows();
       return reportPipeline.report(request);
     },
   };
@@ -1243,10 +1251,31 @@ function launchCore(
       defaultOn: RESOURCE_TIMING_DEFAULT,
       durationSec: resolved.options.get(BugseeOption.Duration, 60),
       urlKey: true,
-      group: bridge.group, // the rows of one observer callback cross as one `batch` (#915)
+      group: bridge.group, // the rows written together cross as one `batch` (#915)
+      // The page's load waits for no resource row (#1044): they are written after it, a few per task, in idle time.
+      ...(typeof win?.addEventListener === 'function' &&
+      typeof (win as { setTimeout?: unknown }).setTimeout === 'function'
+        ? {
+            defer: deferredWrites(
+              createAfterLoadScheduler(
+                win as unknown as AfterLoadWindow,
+                domDocument as unknown as { readyState?: string } | undefined,
+              ),
+              (error) => reportGuarded(options.onError, error),
+            ),
+          }
+        : {}),
       report: (error) => reportGuarded(options.onError, error),
     }),
   });
+  if (network.resourceTiming !== undefined) {
+    const { source } = network.resourceTiming;
+    flushQueuedRows = () => neverThrow(() => source.flushQueued(), options.onError);
+    // Bound before the providers' own gates, so what waits is written while they still take it.
+    switches.bind('captureNetwork', (on) => {
+      if (!on) flushQueuedRows();
+    });
+  }
   client.addCaptureProvider(
     gateCaptureProvider(network.provider, switches, 'captureNetwork', options.onError),
   );
@@ -1629,8 +1658,23 @@ function launchCore(
   const flushHeldRows = (): void => {
     neverThrow(() => network.resourceTiming?.source.flushHeld(), options.onError);
   };
+  // An Android WebView destroyed or an application put away fires no `pagehide`: the document going hidden flushes too.
+  const flushOnHidden = (): void => {
+    neverThrow(() => {
+      if (
+        (domDocument as { visibilityState?: unknown } | undefined)?.visibilityState === 'hidden'
+      ) {
+        flushHeldRows();
+      }
+    }, options.onError);
+  };
+  const visibility = domDocument as unknown as AfterLoadWindow | undefined;
   if (network.resourceTiming !== undefined) {
     neverThrow(() => win?.addEventListener('pagehide', flushHeldRows), options.onError);
+    neverThrow(
+      () => visibility?.addEventListener('visibilitychange', flushOnHidden),
+      options.onError,
+    );
   }
   // The public client. stop() clears the per-WebView carrier slot and makes the control global INERT — the
   // binding is non-configurable and cannot be removed, so a later launch() re-points the session
@@ -1655,6 +1699,10 @@ function launchCore(
       }
       flushHeldRows(); // held sub-resource rows cross before the stream ends
       neverThrow(() => win?.removeEventListener('pagehide', flushHeldRows), options.onError);
+      neverThrow(
+        () => visibility?.removeEventListener('visibilitychange', flushOnHidden),
+        options.onError,
+      );
       torn = true;
       // A judgement still waiting for a reply that never came is made now. Contained: it clears its timer through the page-owned `clearTimeout`, and a
       // throw out of here would strand the rest of the teardown (bye, slot release) with `torn` already set, so the retry would never finish it.

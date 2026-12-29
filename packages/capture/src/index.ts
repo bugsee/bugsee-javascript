@@ -30,6 +30,7 @@ export {
   createConsoleInterceptor,
   formatConsoleArgs,
 } from './console-interceptor';
+export * from './deferred-writes';
 export { sanitizeDetectorUrl } from './detector-url-sanitizer';
 export {
   createFetchInterceptor,

@@ -2,6 +2,7 @@ import { InterceptorBase, nextCarrierId } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { MathMax, MathMin, NumberIsFinite, sha256HexSyncShort } from '@bugsee/util';
 import { absolutizeUrl } from './absolutize-url';
+import type { Defer, Deferral } from './deferred-writes';
 import type { NetworkSource } from './network-provider';
 
 // SUB-RESOURCE network rows from Resource Timing (#831, docs/design/resource-timing-network.md). The browser loads scripts, styles,
@@ -91,6 +92,12 @@ export interface ResourceTimingSourceOptions {
    * transport costs per message can send their rows as one (the WebView bridge, #915). It must call `run` once, before returning.
    */
   group?: (run: () => void) => void;
+  /**
+   * Defers the writing (`deferredWrites`): entries are only queued as the observer delivers them and written when the host's
+   * scheduler runs. Rows keep their own times, and budgets, the window and claims are judged as of each entry's arrival; {@link
+   * ResourceTimingSource.flushHeld} writes everything that waits. Without it, entries are written as observed.
+   */
+  defer?: Defer;
 }
 
 /** The wire limit of `initiator` (native truncates or rejects beyond it); real initiator types are a few characters. */
@@ -236,8 +243,17 @@ interface Claim {
   failedOwnAt?: number;
 }
 
+interface Queued {
+  entry: ResourceEntryLike;
+  initiator: string;
+  /** When the observer delivered it, on the performance clock. */
+  at: number;
+}
+
 interface Held {
   entry: ResourceEntryLike;
+  /** A deferred entry: the time it is judged at (its arrival plus the hold). */
+  at?: number | undefined;
   /** Wall time (the env clock) at which the hold ends: every entry gets the full hold, not the remainder of a batch's. */
   due: number;
 }
@@ -248,10 +264,12 @@ export interface ResourceTimingSource extends InterceptorBase<Record<NetworkStag
   /** Same, for a source that reports FAILED loads. */
   addFailureSource(source: NetworkSource): () => void;
   /**
-   * Write every entry still waiting out the detector hold, now (the page is being hidden or the worker stopped: the timer may never
+   * Write every entry still queued or waiting out the detector hold, now (the page is being hidden or the worker stopped: the timer may never
    * fire). A URL the failure source already reported is still skipped; nothing else is checked.
    */
   flushHeld(): void;
+  /** Write what is deferred and not yet written, now. Entries waiting out the detector hold stay held. */
+  flushQueued(): void;
 }
 
 class ResourceTimingSourceImpl
@@ -272,6 +290,7 @@ class ResourceTimingSourceImpl
   readonly #maxPerSession: number;
   #observer: ObserverLike | undefined;
   #pending: Held[] = [];
+  #deferral: Deferral<Queued> | undefined;
   /** Set on a RE-activation: entries that ended before it were already seen (or happened while capture was off). */
   #since: number | undefined;
   #activated = false;
@@ -294,6 +313,7 @@ class ResourceTimingSourceImpl
     this.#maxPerSession = options.maxPerSession ?? DEFAULT_MAX_PER_SESSION;
     this.#tokens = this.#burst;
     this.#timeOrigin = env.timeOrigin ?? env.performance?.timeOrigin ?? env.now() - this.#now();
+    this.#deferral = options.defer?.<Queued>((batch) => this.#writeQueued(batch));
     this.#claimSources.push(...(options.claims ?? []));
     this.#failureSources.push(...(options.failureSources ?? []));
   }
@@ -406,6 +426,7 @@ class ResourceTimingSourceImpl
       this.#timer = undefined;
     }
     this.#pending = [];
+    this.#deferral?.clear();
   }
 
   #grouped(run: () => void): void {
@@ -415,10 +436,34 @@ class ResourceTimingSourceImpl
   }
 
   #onEntries(entries: readonly unknown[]): void {
-    this.#grouped(() => {
+    const deferral = this.#deferral;
+    const queued: Queued[] = [];
+    const receive = (): void => {
       for (const raw of entries) {
         try {
-          this.#accept(raw as ResourceEntryLike | null);
+          const initiator = this.#screen(raw as ResourceEntryLike | null);
+          if (initiator === undefined) continue;
+          const entry = raw as ResourceEntryLike;
+          if (deferral !== undefined) queued.push({ entry, initiator, at: this.#now() });
+          else this.#write(entry, initiator);
+        } catch (error) {
+          this.#options.onError?.(error);
+        }
+      }
+    };
+    if (deferral === undefined) {
+      this.#grouped(receive);
+      return;
+    }
+    receive();
+    deferral.add(queued);
+  }
+
+  #writeQueued(batch: readonly Queued[]): void {
+    this.#grouped(() => {
+      for (const { entry, initiator, at } of batch) {
+        try {
+          this.#write(entry, initiator, at);
         } catch (error) {
           this.#options.onError?.(error);
         }
@@ -426,7 +471,8 @@ class ResourceTimingSourceImpl
     });
   }
 
-  #accept(entry: ResourceEntryLike | null): void {
+  /** What can be decided at arrival: the initiator of an entry to be written, or undefined for one that is not. */
+  #screen(entry: ResourceEntryLike | null): string | undefined {
     if (entry === null || typeof entry !== 'object') return;
     const initiator = entry.initiatorType;
     if (typeof initiator !== 'string' || SKIPPED_INITIATORS.has(initiator)) return;
@@ -435,24 +481,31 @@ class ResourceTimingSourceImpl
       const finished = (num(entry.startTime) ?? 0) + (num(entry.duration) ?? 0);
       if (finished < this.#since) return;
     }
-    const key = keyOf(entry.name);
-    if (initiator === 'other' && this.#claimed(key, entry)) return;
+    if (initiator === 'other' && this.#claimed(keyOf(entry.name), entry)) return;
+    return initiator;
+  }
+
+  #write(entry: ResourceEntryLike, initiator: string, at?: number): void {
     const status = num(entry.responseStatus);
     if (status !== undefined && status >= 200 && status < 400) {
-      this.#emit(entry, initiator);
+      this.#emit(entry, initiator, at);
       return;
     }
     // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine), but only for
     // an element (or a stylesheet font) it listens on; anything else (css images, frame, other) cannot be claimed and is written at once.
     if (
       !DETECTABLE_INITIATORS.has(initiator) &&
-      !(initiator === 'css' && FONT_PATH.test(entry.name.split(/[?#]/)[0] as string))
+      !(initiator === 'css' && FONT_PATH.test((entry.name as string).split(/[?#]/)[0] as string))
     ) {
-      this.#emit(entry, initiator);
+      this.#emit(entry, initiator, at);
       return;
     }
-    this.#pending.push({ entry, due: this.#now() + HOLD_MS });
-    if (this.#pending.length > MAX_HELD) this.#settle((this.#pending.shift() as Held).entry);
+    this.#pending.push({
+      entry,
+      due: this.#now() + HOLD_MS,
+      ...(at !== undefined ? { at: at + HOLD_MS } : {}),
+    });
+    if (this.#pending.length > MAX_HELD) this.#settle(this.#pending.shift() as Held);
     this.#arm();
   }
 
@@ -462,16 +515,25 @@ class ResourceTimingSourceImpl
     return claim?.at !== undefined && start >= claim.at - CLAIM_SLACK_MS;
   }
 
+  flushQueued(): void {
+    this.#deferral?.flush();
+  }
+
   flushHeld(): void {
     if (this.#timer !== undefined) {
       this.#env.clearTimer(this.#timer);
       this.#timer = undefined;
     }
+    this.flushQueued(); // first: a failed load among them joins the held ones
     const held = this.#pending;
     this.#pending = [];
     this.#grouped(() => {
-      for (const { entry } of held) this.#settle(entry);
+      for (const one of held) this.#settle(one);
     });
+    if (this.#timer !== undefined) {
+      this.#env.clearTimer(this.#timer);
+      this.#timer = undefined;
+    }
   }
 
   /** One timer for the EARLIEST deadline among the held entries. */
@@ -484,16 +546,16 @@ class ResourceTimingSourceImpl
   #flush(): void {
     this.#timer = undefined;
     const now = this.#now();
-    const held = this.#pending.filter((h) => h.due <= now).map((h) => h.entry);
+    const held = this.#pending.filter((h) => h.due <= now);
     this.#pending = this.#pending.filter((h) => h.due > now);
     this.#arm();
     this.#grouped(() => {
-      for (const entry of held) this.#settle(entry);
+      for (const one of held) this.#settle(one);
     });
   }
 
   /** The end of a hold: written unless the failed-resource source (#492) reported this URL meanwhile. */
-  #settle(entry: ResourceEntryLike): void {
+  #settle({ entry, at }: Held): void {
     try {
       const key = keyOf(entry.name as string);
       const claim = this.#claims.get(key);
@@ -506,14 +568,14 @@ class ResourceTimingSourceImpl
       // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
       // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
       if (failedClaim) return;
-      this.#emit(entry, entry.initiatorType as string);
+      this.#emit(entry, entry.initiatorType as string, at);
     } catch (error) {
       this.#options.onError?.(error);
     }
   }
 
   /** Token bucket + session cap; true when a resource may be written. */
-  #admit(): boolean {
+  #admit(now: number): boolean {
     if (this.#admitted + ROWS_PER_RESOURCE > this.#maxPerSession) {
       if (!this.#limitReported) {
         this.#limitReported = true;
@@ -523,21 +585,21 @@ class ResourceTimingSourceImpl
       }
       return false;
     }
-    const now = this.#now();
     if (this.#refilledAt !== undefined) {
+      // an entry judged at an earlier time than the last one (a held one behind a deferred batch) refills nothing
       this.#tokens = MathMin(
         this.#burst,
-        this.#tokens + ((now - this.#refilledAt) / 1000) * this.#rate,
+        this.#tokens + (MathMax(0, now - this.#refilledAt) / 1000) * this.#rate,
       );
     }
-    this.#refilledAt = now;
+    this.#refilledAt = MathMax(now, this.#refilledAt ?? now);
     if (this.#tokens < 1) return false;
     this.#tokens -= 1;
     this.#admitted += ROWS_PER_RESOURCE;
     return true;
   }
 
-  #emit(entry: ResourceEntryLike, initiator: string): void {
+  #emit(entry: ResourceEntryLike, initiator: string, at?: number): void {
     const startTime = num(entry.startTime) ?? 0;
     const duration = num(entry.duration) ?? 0;
     const responseEnd = num(entry.responseEnd);
@@ -552,12 +614,13 @@ class ResourceTimingSourceImpl
     const anchorPerf = this.#now();
     const wall = (t: number): number =>
       bridge ? this.#timeOrigin + t : anchorWall - (anchorPerf - t);
-    if (endTime < this.#now() - this.#windowMs) return;
+    const judgedAt = at ?? this.#now();
+    if (endTime < judgedAt - this.#windowMs) return;
     // The `before` row carries the FINISH time (== its complete's timestamp) so a native host judges each row alone; never earlier than its own time.
     const beginTime = startTime;
     const finishTime = MathMax(endTime, beginTime);
     const endWall = wall(finishTime);
-    if (!this.#admit()) return;
+    if (!this.#admit(judgedAt)) return;
 
     const name = entry.name as string;
     const id = nextCarrierId('p', this.#options.carrier);

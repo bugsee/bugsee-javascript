@@ -1,4 +1,5 @@
 import { resolveFailClosedBoolean } from '@bugsee/core';
+import type { Defer } from './deferred-writes';
 import type { InstallNetworkCaptureOptions } from './install-network-capture';
 import { resourceRowsPerSecond } from './resource-timing-source';
 
@@ -16,6 +17,8 @@ export interface ResourceTimingInstallInput {
   urlKey?: boolean;
   /** Sends the rows of one batch of writes as one message (the WebView bridge): see the source's `group`. */
   group?: (run: () => void) => void;
+  /** Defers the writing of rows: see the source's `defer`. */
+  defer?: Defer;
   /** Told (an Error) once when the per-session cap is reached, and once when `value` is not a boolean (it then turns the source OFF, like every capture option). */
   report?: (error: Error) => void;
 }
@@ -50,6 +53,7 @@ export function resolveResourceTimingInstall(
       ratePerSecond: resourceRowsPerSecond(input.maxDataSizeBytes, input.durationSec),
       ...(input.urlKey === true ? { urlKey: true } : {}),
       ...(input.group !== undefined ? { group: input.group } : {}),
+      ...(input.defer !== undefined ? { defer: input.defer } : {}),
       ...(input.report !== undefined
         ? { onLimit: (message: string) => input.report?.(resourceTimingNotice(message)) }
         : {}),
