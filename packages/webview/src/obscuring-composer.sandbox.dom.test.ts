@@ -490,7 +490,7 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
   });
 
   it('reads the records past a page that emptied how a list iterates', async () => {
-    const el = frame('allow-forms');
+    const el = frame(null); // never seen restricted: only the records can say it was
     const { c } = compose();
     const each = Array.prototype[Symbol.iterator];
     // only a list of records answers nothing: everything else on the way iterates as before
@@ -498,7 +498,7 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
       return each.call(this[0] instanceof window.MutationRecord ? [] : this);
     };
     try {
-      el.setAttribute('sandbox', 'allow-scripts'); // the old value, in the record, is all that says it was restricted
+      el.setAttribute('sandbox', 'allow-forms'); // restricted and lifted again in one task
       el.setAttribute('sandbox', 'allow-forms allow-scripts');
       await tick();
     } finally {

@@ -695,7 +695,12 @@ describe('coverSensitiveLatch (#909)', () => {
     let reads = 0;
     const { kept, asked, list } = covered((tree) => {
       const node = Object.defineProperty(nodeIn(tree), 'getRootNode', {
-        get: () => (++reads === 1 ? () => tree : reads === 2 ? platform.Node.prototype.getRootNode : () => ({})),
+        get: () =>
+          ++reads === 1
+            ? () => tree
+            : reads === 2
+              ? platform.Node.prototype.getRootNode
+              : () => ({}),
       });
       return [node, node];
     });
