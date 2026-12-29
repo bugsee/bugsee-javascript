@@ -709,6 +709,23 @@ describe('coverSensitiveLatch (#909)', () => {
     expect(reads).toBe(2);
   });
 
+  it('reads the method for every record, after the platform’s has answered for the node too', () => {
+    let reads = 0;
+    const { kept } = covered((tree) => {
+      const node = Object.defineProperty(nodeIn(tree), 'getRootNode', {
+        get: () =>
+          ++reads === 1
+            ? () => tree
+            : reads === 2
+              ? platform.Node.prototype.getRootNode
+              : () => ({}),
+      });
+      return [node, node, node];
+    });
+    expect(reads).toBe(3);
+    expect(kept).toBe(false); // the third answer says the node left the tree
+  });
+
   it('asks a platform node again after another node’s own method has run', () => {
     let inside = true;
     const { kept } = covered((tree) => {

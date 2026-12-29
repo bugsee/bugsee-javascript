@@ -151,16 +151,17 @@ const NONE = {};
  * Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see.
  *
  * A parser appends runs of children to one parent, so a target equal to the previous record's is not asked again. Only where
- * its `getRootNode` is the one this script found on `Node.prototype`: between the two records then run only the record's
- * `target` and that method, neither of which moves a node. Any other method (a node's own, a later patch) is asked every time.
+ * the `getRootNode` read for this record, as for the previous one, is the one this script found on `Node.prototype`: between
+ * the two calls then run only the record's `target` and that read, and neither is expected to move a node. The method is read
+ * for every record, so any other one (a node's own, a later patch) is asked every time.
  */
 const allInTree = (target: object, records: readonly WatchRecord[]): boolean => {
   try {
     let same: unknown = NONE;
     for (let r = 0; r < records.length; r += 1) {
       const node = (records[r] as { target?: unknown }).target as { getRootNode(): unknown };
-      if (node === same) continue;
-      const ask = node.getRootNode; // read once: what is judged is what was called
+      const ask = node.getRootNode; // read once per record: what is judged is what was called
+      if (node === same && ask === platformRootNode) continue;
       if (ReflectApply(ask, node, []) !== target) return false;
       same = ask === platformRootNode ? node : NONE;
     }
