@@ -20,8 +20,7 @@ describe('@bugsee/sveltekit edge uploads without event.platform (workerd)', () =
     collector = await startMockCollector();
     mf = new Miniflare(
       convertV4MiniflareOptions({
-        // Explicit modules, as wrangler passes them (a `script` string makes Miniflare statically analyse the
-        // bundle and reject the SDK's deliberately dynamic `cloudflare:workers` specifier).
+        // Explicit modules, as wrangler passes them.
         modules: [
           { type: 'ESModule', path: 'worker.mjs', contents: await bundleWorkerEntry(entry) },
         ],
