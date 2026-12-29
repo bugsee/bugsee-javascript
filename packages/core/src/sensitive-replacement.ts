@@ -269,6 +269,7 @@ const inputsIn = (node: unknown): unknown[] => {
 
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
+const SetCtor = Set;
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
@@ -362,6 +363,8 @@ interface Added {
   /** Matched by its place under a LEASE (not a toggle's verdict), and where: a later call that says the loss was a lone field judges it again. */
   leased?: boolean;
   lostAt?: unknown;
+  /** An arriving add that `trim` has already let go: it is not entered. */
+  out?: boolean;
 }
 /** What a call's removals took from one parent: were they ALL field rows (see isFieldRow), and how many secret fields were there? */
 interface Loss {
@@ -582,26 +585,22 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
 };
 
 /**
- * The walk one `trim` keeps over each map it takes the oldest from, again and again. A new walk would pass every slot deleted
- * since the map was last rebuilt, once per eviction. Each is asked only while its map is over its bound, so it is never
- * run to its end. Held for one `trim` alone: an idle walk would keep every table the map has had since alive, with their nodes.
+ * The walk one `keepLeaving` keeps over each map it takes the oldest from, again and again. A new walk would pass every slot
+ * deleted since the map was last rebuilt, once per eviction. Each is asked only while its map is over its bound, so it is never
+ * run to its end. Held for one call alone: an idle walk would keep every table the map has had since alive, with their nodes.
  */
 interface Walks {
   evicted?: MapIterator<[unknown, Added]>;
   under?: MapIterator<unknown>;
 }
 
-/** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
-const keepEvicted = (mem: Memory, node: unknown, entry: Added, walks: Walks): void => {
-  mem.evicted.set(node, entry);
-  mem.evictedOldest = MathMin(entry.at, mem.evictedOldest ?? entry.at);
-  if (mem.evicted.size <= MAX_EVICTED_ADDS) {
-    return;
-  }
-  walks.evicted ??= mem.evicted.entries();
-  const [oldNode, old] = walks.evicted.next().value as [unknown, Added];
-  mem.evicted.delete(oldNode);
-  const under = old.done === true ? old.lostAt : old.parent;
+/** The parent an entry leaves its trace under: the lost one for an add matched by its place. */
+const traceParentOf = (entry: Added): unknown =>
+  entry.done === true ? entry.lostAt : entry.parent;
+
+/** An entry let go by the evicted books: that parent is remembered. */
+const leaveTrace = (mem: Memory, old: Added, walks: Walks): void => {
+  const under = traceParentOf(old);
   if (under !== undefined && under !== null) {
     // the newest time wins: the evicted adds are not in time order (empties go before holders), and an older one must not cut a trace short
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
@@ -614,11 +613,39 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, walks: Walks): vo
 };
 
 /**
+ * The adds the caps push out, in order: kept for the window, and past MAX_EVICTED_ADDS the oldest leave a coarse trace under
+ * their parents. One that would only pass through the kept ones leaves its trace without being entered.
+ */
+const keepLeaving = (mem: Memory, leaving: readonly Added[]): void => {
+  const walks: Walks = {};
+  let over = mem.evicted.size + leaving.length - MAX_EVICTED_ADDS;
+  for (; over > 0 && mem.evicted.size > 0; over -= 1) {
+    walks.evicted ??= mem.evicted.entries();
+    const [node, old] = walks.evicted.next().value as [unknown, Added];
+    mem.evicted.delete(node);
+    leaveTrace(mem, old, walks);
+  }
+  let traced: Added | undefined;
+  for (let i = 0; i < leaving.length; i += 1) {
+    const entry = leaving[i] as Added;
+    mem.evictedOldest = MathMin(entry.at, mem.evictedOldest ?? entry.at);
+    if (i >= over) {
+      mem.evicted.set(entry.node, entry);
+    } else if (traced?.at !== entry.at || traceParentOf(traced) !== traceParentOf(entry)) {
+      // (the same trace as the one just left would change nothing: siblings leave together)
+      leaveTrace(mem, entry, walks);
+      traced = entry;
+    }
+  }
+};
+
+/**
  * Bring the remembered adds back to their bounds: the nodes holding no input to MAX_REMEMBERED_ADDS, the others to
  * MAX_REMEMBERED_INPUT_ADDS, oldest out. Classifies only what is new; an "empty" entry is asked again just before it is evicted
- * (an input appended to it since must keep it), so a stale answer cannot drop the new field of a swap.
+ * (an input appended to it since must keep it), so a stale answer cannot drop the new field of a swap. `arriving` are adds not
+ * entered yet, the newest of all, already classified: only those that stay are entered.
  */
-const trim = (mem: Memory): void => {
+const trim = (mem: Memory, arriving: readonly Added[] = []): void => {
   for (const entry of mem.unclassified) {
     entry.holds = holdsInput(entry.node);
     if (entry.holds) {
@@ -628,23 +655,37 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
-  const walks: Walks = {};
+  const leaving: Added[] = [];
+  /** Let an empty go, unless asking again finds an input in it. */
+  const leavesAsEmpty = (entry: Added, ask: boolean): boolean => {
+    mem.emptyCount -= 1;
+    if (ask && holdsInput(entry.node)) {
+      entry.holds = true;
+      mem.holderCount += 1;
+      return false;
+    }
+    leaving[leaving.length] = entry;
+    return true;
+  };
+  const leavesAsHolder = (entry: Added): boolean => {
+    mem.holderCount -= 1;
+    leaving[leaving.length] = entry;
+    return true;
+  };
   // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
   for (const [node, entry] of mem.adds) {
     if (mem.emptyCount <= MAX_REMEMBERED_ADDS) {
       break;
     }
-    if (entry.holds !== false) {
-      continue;
-    }
-    if (holdsInput(entry.node)) {
-      entry.holds = true;
-      mem.emptyCount -= 1;
-      mem.holderCount += 1;
-    } else {
+    if (entry.holds === false && leavesAsEmpty(entry, true)) {
       mem.adds.delete(node);
-      mem.emptyCount -= 1;
-      keepEvicted(mem, node, entry, walks);
+    }
+  }
+  for (let i = 0; i < arriving.length && mem.emptyCount > MAX_REMEMBERED_ADDS; i += 1) {
+    const entry = arriving[i] as Added;
+    if (entry.holds === false) {
+      // (`done` is set on one the books held already: its answer is from an earlier call, so it is asked again)
+      entry.out = leavesAsEmpty(entry, entry.done === false);
     }
   }
   // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
@@ -652,12 +693,92 @@ const trim = (mem: Memory): void => {
     if (mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS) {
       break;
     }
-    if (entry.holds === true) {
+    if (entry.holds === true && leavesAsHolder(entry)) {
       mem.adds.delete(node);
-      mem.holderCount -= 1;
-      keepEvicted(mem, node, entry, walks);
     }
   }
+  for (let i = 0; i < arriving.length && mem.holderCount > MAX_REMEMBERED_INPUT_ADDS; i += 1) {
+    const entry = arriving[i] as Added;
+    if (entry.holds === true) {
+      entry.out = leavesAsHolder(entry);
+    }
+  }
+  for (let i = 0; i < arriving.length; i += 1) {
+    const entry = arriving[i] as Added;
+    if (entry.out !== true) {
+      mem.adds.set(entry.node, entry);
+    }
+  }
+  keepLeaving(mem, leaving);
+};
+
+/** Does the batch take no node away? */
+const takesNothing = (records: readonly ReplacementRecord[]): boolean => {
+  for (let r = 0; r < records.length; r += 1) {
+    const gone = (records[r] as ReplacementRecord).removedNodes;
+    if (gone !== undefined && gone !== null && listLength(gone) > 0) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * `remember` and `trim` for a batch that removed nothing while nothing is lost, so that nothing is matched: the same entries in
+ * the same order under the same bounds, decided at the same moment. A parser's batch brings thousands of nodes, of which the
+ * books keep a few hundred; the others are not entered.
+ */
+const enterArrivals = (mem: Memory, records: readonly ReplacementRecord[], now: number): void => {
+  const listed: Added[] = [];
+  for (let r = 0; r < records.length; r += 1) {
+    const record = records[r] as ReplacementRecord;
+    if (record.type !== 'childList') {
+      continue;
+    }
+    const came = record.addedNodes ?? [];
+    const count = listLength(came);
+    for (let a = 0; a < count; a += 1) {
+      const node = came[a];
+      if (mayHoldInput(node)) {
+        listed[listed.length] = { parent: record.target, node, at: now };
+      }
+    }
+  }
+  if (listed.length === 0) {
+    return;
+  }
+  // a node listed twice takes its last place: seen from the back, the first one counts
+  const seen = new SetCtor<unknown>();
+  for (let i = listed.length - 1; i >= 0; i -= 1) {
+    const entry = listed[i] as Added;
+    entry.out = seen.has(entry.node);
+    seen.add(entry.node);
+  }
+  const arriving: Added[] = [];
+  for (let i = 0; i < listed.length; i += 1) {
+    const entry = listed[i] as Added;
+    if (entry.out === true) {
+      continue;
+    }
+    const known = mem.adds.get(entry.node);
+    if (known === undefined) {
+      mem.evicted.delete(entry.node); // added again after the cap pushed it out: a new entry, one place in the books
+      entry.holds = holdsInput(entry.node);
+      if (entry.holds) {
+        mem.holderCount += 1;
+      } else {
+        mem.emptyCount += 1;
+      }
+      arriving[arriving.length] = entry;
+    } else {
+      mem.adds.delete(entry.node); // it becomes the newest, under its new parent, keeping what it was found to be
+      known.parent = entry.parent;
+      known.at = now;
+      known.done = false;
+      arriving[arriving.length] = known;
+    }
+  }
+  trim(mem, arriving);
 };
 
 /** Drop `entry` from the books (it expired). */
@@ -890,6 +1011,15 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   }
 };
 
+/** What a call ends with: the sweep for whatever is held, and every replacement of the window. */
+const settle = (mem: Memory): readonly unknown[] => {
+  if (rememberedReplacementCount() > 0) {
+    scheduleSweep(mem);
+  }
+  mem.list ??= [...mem.returned.keys()];
+  return mem.list;
+};
+
 /**
  * Latch the inputs that replace a secret field. A swap is a removal plus an addition: in ONE mutation batch, or in two batches
  * a moment apart (an animated swap inserts the new field first and removes the old one after the exit animation, or the reverse),
@@ -927,6 +1057,10 @@ export function latchSensitiveReplacements(
   }
   const mem = memory;
   expireAll(mem, now);
+  if (mem.lostParents.size === 0 && takesNothing(records)) {
+    enterArrivals(mem, records, now);
+    return settle(mem);
+  }
   let added = false;
   const batchLoss = new MapCtor<unknown, Loss>(); // this call's own removals, per parent
   for (let r = 0; r < records.length; r += 1) {
@@ -1025,9 +1159,5 @@ export function latchSensitiveReplacements(
   if (added) {
     trim(mem);
   }
-  if (rememberedReplacementCount() > 0) {
-    scheduleSweep(mem);
-  }
-  mem.list ??= [...mem.returned.keys()];
-  return mem.list;
+  return settle(mem);
 }

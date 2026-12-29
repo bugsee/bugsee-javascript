@@ -1358,6 +1358,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
         const parents = Array.from({ length: 3000 }, () => div());
         latchSensitiveReplacements(parents.map((p) => addition(p, div())));
       };
+      burst(); // the books are full from here on
       const walks = [vi.spyOn(Map.prototype, 'entries'), vi.spyOn(Map.prototype, 'keys')];
       try {
         burst();
@@ -1373,6 +1374,20 @@ describe('replacements already returned survive the cap for the window (#803 ite
       } finally {
         for (const walk of walks) walk.mockRestore();
       }
+    });
+
+    it('a batch that takes nothing away enters only what the books keep: the rest only leaves its trace', () => {
+      const parent = div();
+      const nodes = empties(5000);
+      const entered = vi.spyOn(Map.prototype, 'set');
+      try {
+        latchSensitiveReplacements([addition(parent, ...nodes)]);
+        // 64 adds, 1024 evicted, and one trace entry written once for the 3,912 that pass under one parent at one time
+        expect(entered.mock.calls.length).toBeLessThan(64 + 1024 + 10);
+      } finally {
+        entered.mockRestore();
+      }
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 1);
     });
 
     it('the traces let go are the oldest ones', () => {
@@ -3482,6 +3497,134 @@ describe('lists are read by index and platform length, not by their iterator', (
     ]) {
       const { listLength } = await withNodeList(NodeList);
       expect(listLength(['a', 'b'])).toBe(2);
+    }
+  });
+});
+
+// A batch that takes nothing away is entered without passing every node through the books (#1001). The same batch with a
+// removed node that holds nothing takes the long way, so each case is run both ways and must end the same.
+describe('a batch that takes nothing away leaves the books as entering each node would', () => {
+  const under = (child: Fake, parent: Fake): Fake => {
+    (child as unknown as { parentNode: unknown }).parentNode = parent;
+    return child;
+  };
+  const fill = (wrapper: Fake): Fake => {
+    const next = input({ type: 'text' });
+    wrapper.inner.push(next);
+    latchSensitiveReplacements([addition(wrapper, next)]);
+    return next;
+  };
+  type Batch = (enter: (parent: Fake, nodes: Fake[]) => void) => {
+    parents: Fake[];
+    probes: Fake[];
+  };
+  /** What the books hold after each batch, and afterwards what is latched when secrets leave and the probes are filled. */
+  const run = (build: Batch, longWay: boolean) => {
+    forgetRecentReplacements();
+    tick = 0;
+    const held: number[] = [];
+    const { parents, probes } = build((parent, nodes) => {
+      for (const node of nodes) under(node, parent);
+      const records = [addition(parent, ...nodes)];
+      if (longWay) records.push(removal(parent, {}));
+      latchSensitiveReplacements(records);
+      held.push(rememberedReplacementCount());
+    });
+    latchSensitiveReplacements(parents.map((parent) => removal(parent, secret())));
+    const latched = [
+      ...parents.map((parent) => isLatchedSensitiveInput(fill(under(div(), parent)))),
+      ...probes.map((probe) => isLatchedSensitiveInput(fill(probe))),
+    ];
+    return { held, latched };
+  };
+  const bothWays = (build: Batch) => {
+    const short = run(build, false);
+    expect(short).toEqual(run(build, true));
+    return short;
+  };
+  const many = (n: number) => empties(n);
+
+  it('a node removed earlier that comes back is the newest again', () => {
+    bothWays((enter) => {
+      const [a, b] = [div(), div()];
+      const back = div();
+      enter(a, [back, ...many(63)]);
+      latchSensitiveReplacements([removal(a, back)]);
+      enter(b, [back, ...many(63)]);
+      enter(div(), many(1100));
+      return { parents: [a, b], probes: [back] };
+    });
+  });
+
+  it('a node pushed out of the books that comes back has one place in them', () => {
+    bothWays((enter) => {
+      const [a, b] = [div(), div()];
+      const back = div();
+      enter(a, [back, ...many(100)]);
+      enter(b, [back]);
+      return { parents: [a, b], probes: [back] };
+    });
+  });
+
+  it('records that add no child are passed over', () => {
+    latchSensitiveReplacements([{ type: 'attributes', target: div() }, addition(div(), div())]);
+    expect(rememberedReplacementCount()).toBe(1);
+  });
+
+  it('a node listed twice in one batch takes its last place', () => {
+    bothWays((enter) => {
+      const parent = div();
+      const twice = div();
+      enter(parent, [twice, ...many(100), twice, ...many(10)]);
+      return { parents: [parent], probes: [twice] };
+    });
+  });
+
+  it('an empty the books hold that has an input by the time it would be pushed out is kept as one that has', () => {
+    const out = bothWays((enter) => {
+      const [parent, other] = [div(), div()];
+      const late = div();
+      enter(parent, [late]);
+      late.inner.push(input({ type: 'text' }));
+      enter(other, [late, ...many(1200)]);
+      return { parents: [parent, other], probes: [late] };
+    });
+    expect(out.latched.at(-1)).toBe(true);
+  });
+
+  it('a parent already traced gets the newer time, and keeps its trace when the older entries are gone', () => {
+    const out = bothWays((enter) => {
+      const parent = div();
+      enter(parent, many(1100));
+      advance(600);
+      enter(parent, many(1100));
+      advance(600);
+      return { parents: [parent], probes: [] };
+    });
+    expect(out.latched).toEqual([true]);
+  });
+
+  it('a batch right after the window expired starts from empty books', () => {
+    const out = bothWays((enter) => {
+      enter(div(), many(2000));
+      advance(1100);
+      const parent = div();
+      enter(parent, many(100));
+      return { parents: [parent], probes: [] };
+    });
+    expect(out.held.at(-1)).toBe(64 + 36);
+  });
+
+  it('at, below and above each bound', () => {
+    for (const size of [63, 64, 65, 255, 256, 257, 320, 321, 1088, 1089, 2112, 2113]) {
+      bothWays((enter) => {
+        const [a, b] = [div(), div()];
+        const holders = Array.from({ length: size }, () => div(input({ type: 'checkbox' })));
+        enter(a, many(size));
+        enter(b, holders);
+        enter(a, many(size));
+        return { parents: [a, b], probes: [] };
+      });
     }
   });
 });
