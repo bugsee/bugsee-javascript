@@ -8,7 +8,31 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-28 — the WebView switch release is commit `486a48545`
 
-Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025 and #1043. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025, #1043, #1047, #1049, #1050, #1051, #1053, #1054, #1056, #1058, #1059 and #1063. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+
+## 2026-12-29 — where the WebView switch stands
+
+The goal is page speed close to today's mobile scripts. In work: #1065 (masking fix for #1061), #1064 (tests), a single search of the page, and writing resource rows in portions. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
+
+## 2026-12-29 — webview: less start-up and page-load work (#1001, #1044, #923)
+
+- #1063: the injected full script no longer carries system traces, system events or HTTP-error detection (358,950 to 287,804 B, gzip 125,274 to 103,629; budgets 288 / 104 KiB). Asking for one is reported once through `onError` and ignored; `hello` no longer lists those two capabilities. The npm package, the browser SDK and the sub-frame scripts do not change. In desktop Chromium at 6x, on a size-only cut of the same removal: load 160.9 to 141.4 ms.
+- #1054: client code the injected script never runs is compiled out (full script 11.8 KB smaller).
+- #1056: resource rows are written after `load`, in idle time (Chromium 6x, 10 images: load 214 to 192 ms). Given up: rows not yet written are lost with a renderer crash or a WebView destroyed with no visibility change, and dropped if native starts a new recording session first.
+- #1049: the wrapper stack probes run at the first crash built, not at document start (Chromium 6x, empty page: 84.4 to 78.0 ms). If the page has by then replaced `Error` or cut `Error.stackTraceLimit` too far, the wrapper's frames count as the application's.
+- #1050: the `ui.*` breadcrumb listeners are attached only while breadcrumbs are on; no start-up gain is claimed.
+- #1051: a store that needs no tick declares `needsTick: false`, so the WebView and the Electron renderer run no 1 s interval.
+- #1053: the replacement latch drops its oldest entries without rescanning the map (5,000 rows, Chromium 6x: load 774 to 748 ms, measured before the last limit on the iterator).
+- #1058: a body whose length already exceeds the size limit is not measured byte by byte (100 KB fetch, Chromium 6x, per request: 4.23 to 3.60 ms).
+- #1059: less work per mutation record in two loops; not timed on their own.
+
+## 2026-12-29 — webview: a frame with nothing to hide no longer masks the page (#780, PR #1047)
+
+A child frame that reports but cannot be matched to a frame element (an SVG in `<embed>`, for one) masked the whole page. It is left unmasked when its last report was an empty list, the script is proven to receive events, it is not an initial `about:blank`, the report came as a real message event from a frame that is not stale, and it has no child of its own that may hold a field. Given up, in such a child only: a field that appears, or a new document after a navigation with no farewell, is visible until the next report; a cross-origin frame nested in it that never reported is not covered. Sub-frame raw budget 115 to 116 KiB. Android WebView and WKWebView both run the script inside an embedded SVG (noted on #780); the fix itself has not been run there.
+
+## 2026-12-29 — tests: the edge pacing guard timed the mock collector (#1046, #1048), and one early baseline (#1052)
+
+The collector validates an upload for about 250 ms in the test process; a poll in flight then was timed with it. Polls are now counted only until the upload arrives, with both limits unchanged; with pacing off the guard still fails. #1052: a stopped-frame test took its push baseline before start-up's repeats had arrived.
 
 ## 2026-12-29 — webview: what may still be painted stays masked (#1021 part A, PR #1043) — not in candidate 4
 
