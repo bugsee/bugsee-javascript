@@ -1095,7 +1095,7 @@ export function latchSensitiveReplacements(
   expireAll(mem, now);
   const isEngineNode = mem.lostParents.size === 0 ? engineNodeCheck() : undefined;
   // A node's own query may stand behind an accessor and still answer as the engine's. If the code there took a secret away, the
-  // path below matches the batch after all (entering the same adds again changes nothing).
+  // path below matches the batch after all, entering the same adds once more.
   if (
     isEngineNode !== undefined &&
     takesNothing(records) &&
