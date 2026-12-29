@@ -234,8 +234,9 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         bottom: round(a.bottom),
       }));
     });
-  const pulled = (page: Page): Promise<Area[]> =>
-    page.evaluate(
+  // to a hundredth, as `pushed`
+  const pulled = async (page: Page): Promise<Area[]> => {
+    const areas = await page.evaluate(
       () =>
         JSON.parse(
           (
@@ -243,6 +244,15 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           ).__bugsee_bridge.snapshot(),
         ) as Area[],
     );
+    const round = (v: number): number => Math.round(v * 100) / 100;
+    return areas.map((a) => ({
+      ...a,
+      top: round(a.top),
+      left: round(a.left),
+      bottom: round(a.bottom),
+      right: round(a.right),
+    }));
+  };
 
   /** Runs `act` in `target` and holds the pushed and pulled masks to the field's new place, and the push to its time. */
   async function followsMove(
