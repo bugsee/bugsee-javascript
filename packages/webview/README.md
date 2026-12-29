@@ -55,6 +55,10 @@ Both scripts are built to parse and run on **iOS 15.0 / WebKit 15.0** and **Chro
 
 Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Each is a plain boolean, every one is on by default except `captureResourceTiming` (native opts in), and a host maps its own per-source setting onto it. The WebView reads the option NAMES below; the canonical `com.bugsee.option.*` keys are what the effective options report carries, they are not accepted as launch input here.
 
+### What the injected script leaves out
+
+The single-string scripts that ship inside the native SDKs are leaner than the npm package: `bugsee-webview.iife.js` has **no system traces** (`traces.system`), **no `url` trace**, **no system events** (`events.system`) and **no HTTP-error detection**. Its `hello` `caps` lists neither `traces.system` nor `events.system`, and `setRoute` / `setView` are accepted and write nothing. The options for these features are still accepted, in `launch` and in `control.config.capture`, and `config.hostOwnedTraces` is still accepted in the reply: `false` or absent does nothing and says nothing, while asking for one (`captureSystemTraces`, `captureSystemEvents`, `detectHttpErrors`, `captureUrl`, `captureUserIdle` set to `true`, a `urlSanitizer` or a `systemMetricsSampler`, or a switch turned on over `control`) is reported through `onError` once and ignored. To have them, bundle `@bugsee/webview` from npm into the page and call `launch` from it: the npm package and `@bugsee/browser` are unchanged. Everything below that describes these features applies to the npm package only.
+
 | Source | Launch option | Canonical key | FileTypes it controls |
 |---|---|---|---|
 | network | `captureNetwork` | `com.bugsee.option.capture.network` | `network` (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport). `detectHttpErrors` (default off) is a separate option that listens to the same feed: with it on, switching `captureNetwork` off at runtime stops the `network` rows but not the 5xx `error` reports or the hooks they need |
@@ -175,7 +179,7 @@ launch(appToken, { limitDetectedReports: false }); // detected reports are not l
 
 ## The `url` trace
 
-The WebView writes the embedded page's sanitized address as the `url` trace, exactly as `@bugsee/browser` does (see its README): on by default, `captureUrl: false` turns it off, `urlSanitizer` is your own hook run after the default. The sanitizer rules, limits and the hook contract are the browser package's (see its README).
+Not in the injected script (see "What the injected script leaves out"). The npm package's WebView writes the embedded page's sanitized address as the `url` trace, exactly as `@bugsee/browser` does (see its README): on by default, `captureUrl: false` turns it off, `urlSanitizer` is your own hook run after the default. The sanitizer rules, limits and the hook contract are the browser package's (see its README).
 
 ## License
 
