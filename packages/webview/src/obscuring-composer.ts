@@ -3,6 +3,7 @@ import {
   ArrayFrom,
   ArrayIsArray,
   guardedSink,
+  JSONStringify,
   MathAbs,
   MathCeil,
   MathFloor,
@@ -1389,6 +1390,7 @@ export function createObscuringComposer(opts: {
           const set = bound(documentAbsolute(composed));
           const out = trail?.cover(set) ?? set;
           onCompose?.(out);
+          pushed = set;
           cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
         }
@@ -2085,6 +2087,22 @@ export function createObscuringComposer(opts: {
           MathFloor((window && (scrollY(window) as number)) ?? 0),
         );
 
+  /** The last posted set, without what the paint trail added: what a pull's answer is compared with. */
+  let pushed: readonly SecureArea[] | undefined;
+  /** A set as text; undefined where the page breaks serialising (the pull must not fail on it). */
+  const written = (areas: readonly SecureArea[] | undefined): string | undefined => {
+    try {
+      return JSONStringify(areas);
+    } catch {
+      return undefined;
+    }
+  };
+  /** Is `set` another than the last posted one? Unknown counts as another. */
+  const unlikePushed = (set: readonly SecureArea[]): boolean => {
+    const text = written(set);
+    return text === undefined || text !== written(pushed);
+  };
+
   return {
     snapshot(): SecureArea[] {
       signal?.pulled(); // before anything is read: a change from here on signals again
@@ -2100,6 +2118,7 @@ export function createObscuringComposer(opts: {
         composeBroken = false; // the whole pull worked: the next failure is a new episode
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
+          source.pulled(ownAreas, unlikePushed(set)); // #1061
         }
         // a pull places the frames afresh, and a push may not follow for a while (#962). Where it moves the watch on, the change
         // gate must not go on holding the old place, or the way back would be silent

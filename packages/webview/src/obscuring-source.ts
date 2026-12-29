@@ -266,6 +266,9 @@ export interface ObscuringSource {
   /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). With
    *  `undelivered`, the last set never reached the other side, so the end of a scroll hold posts it again (#953). */
   invalidate(undelivered?: boolean): void;
+  /** After a pull (#1061), which gave the host what the page shows now: `areas` is what it read in this document, `moved` whether its whole
+   *  answer is another than the last posted one. Where a check could take the page as unchanged, that is forgotten and a check is run. */
+  pulled(areas: readonly SecureArea[], moved: boolean): void;
   /** Post the set if it is not the one last posted. Arms no sample. */
   refresh(): void;
   /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
@@ -540,6 +543,28 @@ export function createObscuringSource(opts: {
     busy,
     moved,
     refresh,
+    pulled(read: readonly SecureArea[], moved: boolean): void {
+      let differs = moved; // no signature to compare with: the last post was not a check's
+      let readable = true;
+      if (lastSig !== undefined) {
+        try {
+          const layout = opts.signature?.() ?? '';
+          readable = layout[0] !== '!'; // the composer's unreadable layout: never equal, so never a reason to run a check
+          differs = JSONStringify(read) + layout !== lastSig;
+        } catch {
+          readable = false;
+          differs = true;
+        }
+      }
+      if (!differs) {
+        return;
+      }
+      lastSig = undefined; // only ever forgotten, so this can add a post and never takes one away
+      sent = undefined;
+      if (started && readable) {
+        arm(); // the field may go back with nothing to say so
+      }
+    },
     invalidate(undelivered = false): void {
       lastSig = undefined;
       if (undelivered) {
