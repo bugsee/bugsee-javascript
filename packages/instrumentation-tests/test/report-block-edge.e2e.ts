@@ -5,8 +5,8 @@
 // A deployed Worker's clock does not advance during pure CPU work, so the block is measured from outside, as the latency of
 // `/state` requests polled while the report builds. The fixture starts the report only after its response is out: started at once,
 // most of it ran before the polling did, and what was timed was the upload (#1033).
-// The mock collector runs in this process and holds it while it validates the upload (100-120 ms on a developer machine), which a poll in flight
-// then includes. That is under both limits (300 ms, and half an unpaced block of 600-900 ms), and the paced figure is a best of 3.
+// The mock collector runs in this process and holds it while it validates the upload (about 250 ms on a CI runner), so a poll is counted
+// only until the upload arrives (#1046).
 //
 // Two workers are run: `@bugsee/cloudflare` (nodejs_compat: `setImmediate` exists) and
 // the plain `@bugsee/vercel-edge` on a workerd with NO compatibility flags (no `setImmediate`: the 0 ms timer turn; a MessageChannel
@@ -89,7 +89,9 @@ describe.each(
     while (state !== 'done') {
       const at = performance.now();
       state = await (await mf.dispatchFetch('http://x/state')).text();
-      longest = Math.max(longest, performance.now() - at);
+      // The collector records an upload, then validates it for about 250 ms on a CI runner, in THIS process (#1046): a poll that
+      // was in flight then measures the collector, not the isolate. The report is assembled before it is sent, so nothing is lost.
+      if (collector.uploads.length === 0) longest = Math.max(longest, performance.now() - at);
       expect(state.startsWith('failed'), state).toBe(false);
       expect(performance.now() - begin, 'the waitUntil report never finished').toBeLessThan(
         DONE_DEADLINE_MS,
