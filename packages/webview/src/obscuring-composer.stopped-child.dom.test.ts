@@ -86,6 +86,7 @@ const page = (
   const script = () => {
     const heard = new Map<string, (e: unknown) => void>();
     const sent: unknown[] = [];
+    let muted = false;
     // no `selfWindow`: the frame's OWN script. jsdom gives a posted message no `source`, so the post to the parent is made by hand
     const own = createObscuringComposer({
       document: inner as never,
@@ -100,6 +101,7 @@ const page = (
         getComputedStyle: real.getComputedStyle.bind(real),
         parent: {
           postMessage: (data: unknown) => {
+            if (muted) return;
             sent.push(data);
             queueMicrotask(() => send(data));
           },
@@ -109,7 +111,11 @@ const page = (
     });
     made.push(own);
     own.start();
-    return { own, heard, sent };
+    /** Nothing this script posts arrives any more. */
+    const mute = () => {
+      muted = true;
+    };
+    return { own, heard, sent, mute };
   };
   const last = () => published.at(-1) ?? [];
   const fields = () => last().filter((a) => a.type === 'text' && !isWhole(a)).length;
@@ -130,10 +136,11 @@ describe('a frame whose own script is stopped, the parent able to read it (#1000
     expect(published.slice(from).flat().filter(isWhole)).toEqual([]);
   });
 
-  it('CONTROL: without the takeover, any change in the parent finds it (the harness reads the frame)', async () => {
+  it('CONTROL: the farewell lost, any change in the parent still finds it (the harness reads the frame)', async () => {
     const { inner, script, fields } = page();
-    const { own } = script();
+    const { own, mute } = script();
     await settle();
+    mute();
     own.stop();
     password(inner, 100);
     document.body.appendChild(document.createElement('div'));
@@ -160,12 +167,14 @@ describe('the whole SDK stops (#1000, condition 1)', () => {
   });
 
   it('children first, the parent a turn later: the frame is taken over, never masked whole', async () => {
-    const { parent, script, published } = page();
+    const { parent, inner, script, published, fields } = page();
     const { own } = script();
     await settle();
     const from = published.length;
     own.stop();
+    password(inner, 100);
     await settle();
+    expect(fields()).toBe(2);
     parent.stop();
     expect(published.slice(from).flat().filter(isWhole)).toEqual([]);
   });
@@ -278,6 +287,110 @@ describe('what a stop posts (#1000)', () => {
   });
 });
 
+// The reader that takes over has heard none of the frames nested in that document: one it cannot read is masked whole until it
+// reports to it.
+describe('a takeover of a document that holds frames it cannot read (#1000)', () => {
+  /** A frame of another origin inside `into`, 100px down, which reported one field to the script of `into`. */
+  const nested = async (into: Document | ShadowRoot, win: Window) => {
+    const frame = (into.ownerDocument ?? (into as Document)).createElement('iframe');
+    const source = {
+      parent: win,
+      close: () => {}, // jsdom closes every child window at teardown
+      get document(): Document {
+        throw new Error('cross-origin');
+      },
+    };
+    Object.defineProperty(frame, 'contentWindow', { value: source });
+    Object.defineProperty(frame, 'contentDocument', { get: () => null });
+    Object.defineProperty(frame, 'offsetWidth', { value: 100 });
+    Object.defineProperty(frame, 'offsetHeight', { value: 100 });
+    frame.getBoundingClientRect = () => ({ top: 100, left: 0, bottom: 200, right: 100 }) as DOMRect;
+    frame.style.border = '0';
+    ((into as Document).body ?? into).appendChild(frame);
+    const report = () => {
+      const event = new (win as unknown as { MessageEvent: typeof MessageEvent }).MessageEvent(
+        'message',
+        {
+          data: {
+            __bugsee_secure_bubble: 1,
+            areas: [{ type: 'text', top: 5, left: 5, bottom: 15, right: 55 }],
+            n: 'nested',
+            q: 1,
+            h: 1,
+          },
+        },
+      );
+      Object.defineProperty(event, 'source', { value: source });
+      win.dispatchEvent(event);
+    };
+    return { report };
+  };
+  // the nested frame's box, and its one field, both offset by the outer frame at (40,50) and its 2px border
+  const box = { top: 152, left: 42, bottom: 252, right: 142 };
+  const one = { top: 157, left: 47, bottom: 167, right: 97 };
+  const covered = (areas: Area[]) =>
+    areas.some(
+      (a) =>
+        a.top <= one.top && a.left <= one.left && a.bottom >= one.bottom && a.right >= one.right,
+    );
+
+  it('CONTROL: a document no script ever ran in is read as before, its unreadable silent frame left to native', async () => {
+    const { parent, inner, published, last, fields } = page();
+    parent.stop();
+    await nested(inner, inner.defaultView as Window); // there before the parent first reads the document
+    const late = createObscuringComposer({
+      document: document as never,
+      window: window as never,
+      isTopFrame: true,
+      onCompose: (areas) => void published.push(areas as never),
+    });
+    made.push(late);
+    late.start();
+    await settle();
+    expect(fields()).toBe(1); // the parent reads it
+    expect(last()).not.toContainEqual(expect.objectContaining(box));
+  });
+
+  it.each([
+    'the document',
+    'a shadow root',
+    'a frame inside it',
+  ])('in %s: masked whole, then by field once it reports', async (where) => {
+    const { inner, script, published, last } = page();
+    let win = inner.defaultView as Window;
+    let into: Document | ShadowRoot = inner;
+    if (where === 'a shadow root') {
+      const host = inner.body.appendChild(inner.createElement('div'));
+      into = host.attachShadow({ mode: 'open' });
+    } else if (where === 'a frame inside it') {
+      // a frame with no script, so it is the stopped script (then its successor) that reads it
+      const between = inner.body.appendChild(inner.createElement('iframe'));
+      between.style.border = '0';
+      between.getBoundingClientRect = () =>
+        ({ top: 0, left: 0, bottom: 300, right: 300 }) as DOMRect;
+      Object.defineProperty(between, 'offsetWidth', { value: 300 });
+      Object.defineProperty(between, 'offsetHeight', { value: 300 });
+      into = between.contentDocument as Document;
+      win = between.contentWindow as Window;
+    }
+    const child = await nested(into, win);
+    const { own } = script();
+    await settle();
+    child.report();
+    await settle();
+    expect(covered(last())).toBe(true);
+    const from = published.length;
+    own.stop();
+    await settle();
+    expect(published.slice(from).every(covered)).toBe(true);
+    expect(last()).toContainEqual(expect.objectContaining(box));
+    child.report();
+    await settle();
+    expect(last()).not.toContainEqual(expect.objectContaining(box));
+    expect(last()).toContainEqual(expect.objectContaining(one));
+  });
+});
+
 // The key is public, so a page can send a farewell itself. It may mask more, or make the parent look again; it never lifts a mask.
 describe('a farewell the script did not send (#1000)', () => {
   const forged = (n: string) => ({ __bugsee_secure_bubble_bye: 1, n });
@@ -308,12 +421,14 @@ describe('a farewell the script did not send (#1000)', () => {
   });
 
   it('after the page removed the stamp: the parent reads the frame itself, every field still masked', async () => {
-    const { send, n, inner, fields, last } = await running();
+    const { send, n, inner, fields, published, mute } = await running();
+    mute(); // the script, still alive, must not be what lifts anything here
+    const from = published.length;
     delete (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')];
     password(inner, 100);
     send(forged(n));
     await settle();
-    expect(last().filter(isWhole)).toEqual([]);
+    expect(published.slice(from).flat().filter(isWhole)).toEqual([]);
     expect(fields()).toBe(2);
   });
 

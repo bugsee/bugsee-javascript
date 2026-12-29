@@ -235,6 +235,9 @@ export function createObscuringComposer(opts: {
   maskSilentFrames?: boolean;
   /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
   selfWindow?: unknown;
+  /** A parent-side reader of a document whose own script was stopped, or of a frame inside one: what that script had heard from its
+   *  nested frames is unknown, so one that cannot be read is masked whole until it reports. */
+  takeover?: boolean;
   /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
   signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
   /** Where a collection/compose failure is reported. */
@@ -1688,6 +1691,9 @@ export function createObscuringComposer(opts: {
           isTopFrame: false,
           shadow: tracker,
           selfWindow: win,
+          ...(opts.takeover === true || scriptedDocs.get(win as object) === doc
+            ? { takeover: true }
+            : {}),
           ...(opts.mutationObserver !== undefined
             ? { mutationObserver: opts.mutationObserver }
             : {}),
@@ -2239,7 +2245,11 @@ export function createObscuringComposer(opts: {
         return;
       }
       startFailed = false;
+      rootsAreLate = opts.takeover === true; // then its shadow roots are covered at their first hook too
       syncAttachments(); // the child frames already in the page
+      if (rootsAreLate) {
+        coverLoaded(document as unknown as QueryRoot);
+      }
       rootsAreLate = true;
       holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the

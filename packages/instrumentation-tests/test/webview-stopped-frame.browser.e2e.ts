@@ -58,6 +58,8 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
       if (req.url === '/top') res.end(topBody);
       else if (req.url === '/next') res.end(doc(input(200)));
       else if (req.url === '/middle') res.end(doc(input(10) + iframe('/leaf', 200, 200)));
+      else if (req.url === '/outer')
+        res.end(doc(input(10) + iframe(`${origins.cross}/leaf`, 200, 200)));
       else res.end(doc(input(10)));
     });
     servers.push(server);
@@ -201,6 +203,29 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
     }
   }, 60_000);
 
+  it('a stopped frame holding a scripted one of another origin: that one is masked whole, never bare', async () => {
+    const page = await boot('same', '/outer');
+    try {
+      const middle = page.frames()[1] as Frame;
+      await settled(page, [field(10), field(10, 2)]);
+      await quiet(page);
+      const from = (await pushes(page)).length;
+      await stopFrame(middle);
+      const leaf = expect.objectContaining({ type: 'hidden', left: 100, top: 160, bottom: 360 });
+      await pushed(page, [field(10), leaf]);
+      await page.waitForTimeout(600);
+      expect(await snapshot(page)).toEqual([field(10), leaf]);
+      // every push after the stop covers the leaf's field (110,170 to 210,200)
+      for (const set of (await pushes(page)).slice(from)) {
+        const covers = (a: Area) =>
+          a.left <= 110 && a.top <= 170 && a.right >= 210 && a.bottom >= 200;
+        expect(set.some(covers)).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   // Native stops every script at once. `top first` is one turn; `frame first` is the order with a turn between.
   it.each([
     ['same', 'top first'],
@@ -226,6 +251,8 @@ describe.each(ENGINES)('a frame whose own script stops - real $name', (engine) =
           await stopFrame(child);
         } else {
           await stopFrame(child);
+          // the farewell crosses processes: the top must have acted on it before it is stopped
+          if (origin === 'cross') await pushed(page, [WHOLE]);
           await stopTop();
         }
         await page.waitForTimeout(600);
