@@ -114,6 +114,8 @@ export interface DialogTime {
  * microtasks all run first.
  */
 const STEPS_PAST_THE_DIALOG = 10;
+/** Closed dialogs remembered, for the hang reports delivered late. An application that keeps throwing adds one each time. */
+const DIALOGS_KEPT = 16;
 
 function afterSteps(steps: number, then: () => void): void {
   queueMicrotask(steps === 0 ? then : () => afterSteps(steps - 1, then));
@@ -135,6 +137,8 @@ export function createDialogTime(): DialogTime {
         span.from = Date.now();
         afterSteps(STEPS_PAST_THE_DIALOG, () => {
           span.to = Date.now();
+          // they close in the order they opened, so the first is never one still open
+          if (spans.length > DIALOGS_KEPT) spans.shift();
           closed?.();
         });
       });

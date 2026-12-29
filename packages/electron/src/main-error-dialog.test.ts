@@ -398,6 +398,29 @@ describe('the dialog’s time and hang detection', () => {
     expect(dialog.covers(41_000, 45_000)).toBe(false);
   });
 
+  it('keeps the latest 16 closed dialogs, and the open one with them', async () => {
+    const { dialog, at, drain } = time();
+    /** Dialog `n` is up from `n * 1000 + 10_000`; its stall is measured 500 ms in. */
+    const covered = (n: number) => dialog.covers(n * 1000 + 9_900, n * 1000 + 10_500);
+    const show = async (n: number, during: () => void = () => {}) => {
+      at(n * 1000 + 10_000);
+      dialog.opens();
+      electronOpens(1, () => {
+        during();
+        at(n * 1000 + 10_800);
+      });
+      await drain();
+    };
+    for (let n = 0; n < 16; n++) await show(n);
+    expect(covered(0)).toBe(true);
+    const whileOpen: boolean[] = [];
+    await show(16, () => whileOpen.push(covered(0), covered(16)));
+    expect(whileOpen).toEqual([true, true]); // nothing goes while a dialog is up
+    expect([covered(0), covered(1), covered(16)]).toEqual([false, true, true]);
+    for (let n = 17; n < 40; n++) await show(n);
+    expect([covered(23), covered(24), covered(39)]).toEqual([false, true, true]);
+  });
+
   it('hands the watchdog’s hangs on, except those of the dialog', async () => {
     const { dialog, drain } = time();
     const onHang = vi.fn();
