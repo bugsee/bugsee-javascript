@@ -710,7 +710,8 @@ describe('the sub-frame script forwards maskSilentFrames (#879)', () => {
     };
     const f = launch(w, doc);
     f.stop();
-    return (postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] } | undefined)?.areas ?? [];
+    const reports = postMessage.mock.calls.map(([data]) => data as { areas?: unknown[] });
+    return reports.filter((data) => data.areas !== undefined).at(-1)?.areas ?? [];
   };
   const WHOLE = [{ type: 'hidden', top: 100, left: 200, bottom: 300, right: 400 }];
 

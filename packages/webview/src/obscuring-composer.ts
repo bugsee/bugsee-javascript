@@ -656,6 +656,16 @@ export function createObscuringComposer(opts: {
   let postSeq = 0;
   /** Set once this document said goodbye (pagehide): it posts nothing more (a page's own later `pagehide` listener may still change the DOM), until restored from the bfcache. */
   let farewell = false;
+  /** Tell the parent this script says no more: its document is leaving, or it was stopped. */
+  const sayGoodbye = (): void => {
+    try {
+      if (window !== undefined) {
+        windowParent(window)?.postMessage({ [BYE_KEY]: BUBBLE_VERSION, n: instance }, '*');
+      }
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
   const nextSeq = (): number => {
     postSeq += 1;
     return postSeq;
@@ -1470,8 +1480,17 @@ export function createObscuringComposer(opts: {
       if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
-            if (attachments.isCurrent(win, documentOf(win))) {
+            const doc = documentOf(win);
+            if (attachments.isCurrent(win, doc)) {
               break; // a late one (another process): the parent already reads the document shown now, and nothing would lift the mask on a page that stays as it is
+            }
+            // the document the script reported from, still shown, and no script answering on it: it was stopped, not unloaded (a `pagehide`
+            // keeps the stamp), so it is read from here at once. Unreadable, or under `maskSilentFrames`, nothing attaches: masked below
+            if (doc !== undefined && areasDoc.get(win as object) === doc && !hasFrameScript(doc)) {
+              syncAttachments();
+              if (attachments.isCurrent(win, doc)) {
+                break;
+              }
             }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
@@ -2134,11 +2153,7 @@ export function createObscuringComposer(opts: {
               return; // a page-made (synthetic) pagehide must not silence this frame, only the browser's own does
             }
             farewell = true;
-            try {
-              windowParent(window)?.postMessage({ [BYE_KEY]: BUBBLE_VERSION, n: instance }, '*');
-            } catch (error) {
-              reportCompose(error);
-            }
+            sayGoodbye();
           };
           const onShow = (event: unknown): void => {
             const e = event as { persisted?: unknown; isTrusted?: unknown } | undefined;
@@ -2239,12 +2254,17 @@ export function createObscuringComposer(opts: {
       tracked = [];
       shown = [];
       cancelRepeat();
+      // this window's own script, which a parent has heard from and which no `pagehide` has spoken for
+      const spoke = unstamp !== undefined && postSeq > 0 && !farewell;
       try {
         unstamp?.();
       } catch {
         // a frozen document: nothing more to take back
       }
       unstamp = undefined;
+      if (spoke) {
+        sayGoodbye(); // after the stamp is gone: the parent tells a stop from a document leaving by it
+      }
       attachments.stopAll();
       try {
         for (const root of shadow.all() as unknown as Array<{

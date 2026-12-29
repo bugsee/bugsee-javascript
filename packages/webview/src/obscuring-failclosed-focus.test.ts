@@ -553,13 +553,16 @@ describe('onError is reported once per failure episode (not on every freshness c
     expect(s.onCompose).not.toHaveBeenCalled();
   });
 
-  it('the same for a sub-frame: nothing is posted into the parent after stop()', () => {
+  it('the same for a sub-frame: no areas are posted into the parent after stop(), only the farewell', () => {
     const s = setup({ onErrorStops: true, isTopFrame: false });
     s.bubble([FOCUSED_CHILD]);
     s.postMessage.mockClear();
     s.breakCompose();
     s.c.refresh();
-    expect(s.postMessage).not.toHaveBeenCalled();
+    // the farewell has the parent take the frame over, or mask it whole (#1000)
+    expect(s.postMessage.mock.calls.map(([data]) => data)).toEqual([
+      { __bugsee_secure_bubble_bye: 1, n: expect.any(String) },
+    ]);
   });
 
   it('after a ONE-OFF compose failure the real areas are re-pushed on the next unchanged check (#789)', () => {

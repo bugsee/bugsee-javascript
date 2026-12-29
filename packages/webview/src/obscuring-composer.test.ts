@@ -648,9 +648,12 @@ describe('createObscuringComposer — stop() that fails to detach still stops pu
       mutationObserver: undefined,
     });
     c.start();
+    // areas published: a stopping sub-frame's farewell carries none
+    const posted = (mock: { calls: unknown[][] }): number =>
+      mock.calls.filter(([data]) => !('__bugsee_secure_bubble_bye' in (data as object))).length;
     const published = (): number =>
-      (isTopFrame ? onCompose.mock.calls.length : win.postMessage.mock.calls.length) +
-      win.parent.postMessage.mock.calls.length;
+      (isTopFrame ? onCompose.mock.calls.length : posted(win.postMessage.mock)) +
+      posted(win.parent.postMessage.mock);
     const before = published();
     breakRemoval();
     expect(() => c.stop()).not.toThrow(); // stop() itself must not leak the page's failure

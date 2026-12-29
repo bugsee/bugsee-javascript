@@ -27,7 +27,9 @@ const password = (into: Document, top: number) => {
 };
 
 /** A top composer over one frame holding one password field, and (`script()`) a script of the frame's own. */
-const page = (opts: { readable?: boolean; maskSilentFrames?: boolean } = {}) => {
+const page = (
+  opts: { readable?: boolean; maskSilentFrames?: boolean; navigable?: boolean } = {},
+) => {
   const published: Area[][] = [];
   const parent = createObscuringComposer({
     document: document as never,
@@ -56,6 +58,25 @@ const page = (opts: { readable?: boolean; maskSilentFrames?: boolean } = {}) => 
     Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true });
     Object.defineProperty(frame, 'contentDocument', { get: () => null, configurable: true });
   }
+  /** `navigable`: the frame's window keeps its identity while the document it shows is swapped. */
+  let showing = inner;
+  if (opts.navigable) {
+    source = {
+      parent: window,
+      get document(): Document {
+        return showing;
+      },
+      addEventListener: real.addEventListener.bind(real),
+      removeEventListener: real.removeEventListener.bind(real),
+      dispatchEvent: real.dispatchEvent.bind(real),
+      getComputedStyle: real.getComputedStyle.bind(real),
+    };
+    Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true });
+    Object.defineProperty(frame, 'contentDocument', { get: () => showing, configurable: true });
+  }
+  const navigate = () => {
+    showing = document.implementation.createHTMLDocument('next');
+  };
   password(inner, 10);
   const send = (data: unknown) => {
     const event = new MessageEvent('message', { data });
@@ -92,7 +113,7 @@ const page = (opts: { readable?: boolean; maskSilentFrames?: boolean } = {}) => 
   };
   const last = () => published.at(-1) ?? [];
   const fields = () => last().filter((a) => a.type === 'text' && !isWhole(a)).length;
-  return { parent, inner, script, published, last, fields };
+  return { parent, navigate, inner, send, script, published, last, fields };
 };
 
 describe('a frame whose own script is stopped, the parent able to read it (#1000)', () => {
@@ -183,22 +204,125 @@ describe('a farewell from a real pagehide (#1000, condition 3)', () => {
   });
 });
 
-// What the parent does TODAY where it cannot take over. The #1000 fix changes both to a mask of the whole frame (fail closed): these
-// two expectations are to be turned around with it.
-describe('a stopped frame the parent cannot take over: today (#1000, condition 5)', () => {
+describe('a stopped frame the parent cannot take over (#1000, condition 5)', () => {
   it.each([
     ['of another origin', { readable: false }],
     ['under maskSilentFrames', { maskSilentFrames: true }],
-  ])('%s: its last rects stay, whatever the frame shows since', async (_name, opts) => {
+  ])('%s: is masked whole and stays so', async (_name, opts) => {
     const { inner, script, last, fields } = page(opts);
     const { own } = script();
     await settle();
     expect(fields()).toBe(1);
     own.stop();
     password(inner, 100);
-    document.body.appendChild(document.createElement('div')); // even when the parent looks again
     await settle();
-    expect(fields()).toBe(1);
+    expect(last().filter(isWhole)).toHaveLength(1);
+    document.body.appendChild(document.createElement('div')); // a later look changes nothing
+    await settle();
+    expect(last().filter(isWhole)).toHaveLength(1);
+    expect(fields()).toBe(0);
+  });
+});
+
+describe('what a stop posts (#1000)', () => {
+  const byes = (sent: unknown[]) =>
+    sent.filter((m) => '__bugsee_secure_bubble_bye' in (m as object));
+
+  it('one farewell naming the script, once however often stop is called', async () => {
+    const { script } = page();
+    const { own, sent } = script();
+    await settle();
+    expect(byes(sent)).toEqual([]);
+    own.stop();
+    own.stop();
+    expect(byes(sent)).toEqual([
+      { __bugsee_secure_bubble_bye: 1, n: (sent[0] as { n: string }).n },
+    ]);
+  });
+
+  it('none more after the farewell of a pagehide', async () => {
+    const { script } = page();
+    const { own, heard, sent } = script();
+    await settle();
+    heard.get('pagehide')?.({ type: 'pagehide', isTrusted: true });
+    own.stop();
+    expect(byes(sent)).toHaveLength(1);
+  });
+
+  it('a post that throws is reported and costs the rest of the stop nothing', async () => {
+    const { inner } = page();
+    const errors: unknown[] = [];
+    const real = inner.defaultView as Window;
+    let broken = false;
+    const own = createObscuringComposer({
+      document: inner as never,
+      window: {
+        addEventListener: real.addEventListener.bind(real),
+        removeEventListener: real.removeEventListener.bind(real),
+        dispatchEvent: real.dispatchEvent.bind(real),
+        getComputedStyle: real.getComputedStyle.bind(real),
+        parent: {
+          postMessage: () => {
+            if (broken) throw new Error('no post');
+          },
+        },
+      } as never,
+      isTopFrame: false,
+      onError: (e) => errors.push(e),
+    });
+    own.start();
+    await settle();
+    broken = true;
+    expect(() => own.stop()).not.toThrow();
+    expect(errors).toEqual([new Error('no post')]);
+  });
+});
+
+// The key is public, so a page can send a farewell itself. It may mask more, or make the parent look again; it never lifts a mask.
+describe('a farewell the script did not send (#1000)', () => {
+  const forged = (n: string) => ({ __bugsee_secure_bubble_bye: 1, n });
+  const running = async (opts: Parameters<typeof page>[0] = {}) => {
+    const harness = page(opts);
+    const started = harness.script();
+    await settle();
+    return { ...harness, ...started, n: (started.sent[0] as { n: string }).n };
+  };
+
+  it.each([
+    ['of the same origin', {}],
+    ['of another origin', { readable: false }],
+    ['under maskSilentFrames', { maskSilentFrames: true }],
+  ])('%s, the script alive: the frame is masked whole, as before this change', async (_n, opts) => {
+    const { send, n, last } = await running(opts);
+    send(forged(n));
+    await settle();
+    expect(last().filter(isWhole)).toHaveLength(1);
+  });
+
+  it('naming no script that reported: nothing changes', async () => {
+    const { send, published, last } = await running();
+    const before = [published.length, last()];
+    send(forged('nobody'));
+    await settle();
+    expect([published.length, last()]).toEqual(before);
+  });
+
+  it('after the page removed the stamp: the parent reads the frame itself, every field still masked', async () => {
+    const { send, n, inner, fields, last } = await running();
+    delete (inner as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')];
+    password(inner, 100);
+    send(forged(n));
+    await settle();
     expect(last().filter(isWhole)).toEqual([]);
+    expect(fields()).toBe(2);
+  });
+
+  it('for a document the frame no longer shows: the new one is masked whole, not read before it reports', async () => {
+    const { send, n, navigate, last, fields } = await running({ navigable: true });
+    navigate();
+    send(forged(n)); // what a late real one looks like after a navigation
+    await settle();
+    expect(last().filter(isWhole)).toHaveLength(1);
+    expect(fields()).toBe(0);
   });
 });
