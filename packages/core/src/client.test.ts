@@ -58,6 +58,7 @@ import {
 import { ContextProviderToken, type RequestContext } from './request-context';
 import { markUrlFiltered } from './script-url-filter';
 import { parseV8Stack, type StackFrame, setStackAppRoot } from './stack';
+import { createStreamingCaptureStore } from './streaming-capture-store';
 import {
   type Bundle,
   type UploadPipeline,
@@ -4577,6 +4578,44 @@ describe('createClient — capture-store tick timer', () => {
       sched.calls[0]?.cb();
       expect(() => sched.posted[0]?.()).not.toThrow();
       expect(onError).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('a store that needs no ticks', () => {
+    const streaming = () => createStreamingCaptureStore({ post: () => {}, encodeEntry: () => '' });
+
+    it('gets no interval, on the first launch, after stop() and on a relaunch', async () => {
+      const sched = fakeScheduler();
+      const onError = vi.fn();
+      const client = createClient({
+        captureStore: streaming(),
+        scheduler: sched.scheduler,
+        onError,
+      });
+      client.launch();
+      await client.stop();
+      client.launch();
+      await client.stop();
+      expect(sched.calls).toHaveLength(0);
+      expect(sched.cleared).toEqual([]);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a store that says nothing', () => tickStore().store],
+      [
+        'the memory store',
+        () => createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+      ],
+    ])('%s keeps its interval, cleared by stop() and started again by a relaunch', async (_, make) => {
+      const sched = fakeScheduler();
+      const client = createClient({ captureStore: make(), scheduler: sched.scheduler });
+      client.launch();
+      await client.stop();
+      client.launch();
+      await client.stop();
+      expect(sched.calls.map((c) => c.ms)).toEqual([1000, 1000]);
+      expect(sched.cleared).toEqual(['handle-1', 'handle-2']);
     });
   });
 

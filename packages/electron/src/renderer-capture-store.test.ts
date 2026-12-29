@@ -7,6 +7,10 @@ const stored = (type: string, timestamp: number, serialized: string): StoredEntr
   ({ type, timestamp, serialized }) as StoredEntry;
 
 describe('createElectronRendererCaptureStore', () => {
+  it('asks for no tick: the main process owns the rolling window', () => {
+    expect(createElectronRendererCaptureStore({ post: () => {} }).needsTick).toBe(false);
+  });
+
   it('encodes each added entry with the Electron codec + posts it (main side decodes it back)', () => {
     const posted: string[] = [];
     const store = createElectronRendererCaptureStore({

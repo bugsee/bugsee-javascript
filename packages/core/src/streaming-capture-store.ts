@@ -94,6 +94,7 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
   };
 
   return {
+    needsTick: false,
     add(record: StoredEntry): void {
       // While paused, drop the capture stream — no boundary crossings. Incidents are unaffected
       // (the report path is separate), so a crash while paused still reports.
