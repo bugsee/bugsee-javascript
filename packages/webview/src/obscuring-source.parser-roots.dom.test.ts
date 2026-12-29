@@ -104,14 +104,14 @@ describe('createObscuringSource: a root the parser attaches', () => {
     s.source.stop();
   });
 
-  it('says the DOM changed again for a root found in a mutation batch', () => {
+  it('says the DOM changed once the roots of a mutation batch are found', () => {
     const s = setup();
     s.attachField();
     s.batch([{ addedNodes: [s.host] }]);
     expect(fields(s)).toBe(1);
-    expect(s.changes).toHaveLength(2);
+    expect(s.changes).toHaveLength(1); // told after the roots were looked for, so once
     s.batch([{ addedNodes: [s.host] }]);
-    expect(s.changes).toHaveLength(3); // the batch itself, and no more
+    expect(s.changes).toHaveLength(2);
     s.source.stop();
   });
 

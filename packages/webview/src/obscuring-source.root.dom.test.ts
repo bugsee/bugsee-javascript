@@ -98,6 +98,8 @@ describe('the obscuring source observes the whole document (#829)', () => {
   });
 
   it('one batch of N mutations is ONE page scan, not N (bounded cost)', async () => {
+    // something to know of: a page without anything to mask is not scanned at all (`quiet.ts`)
+    document.body.appendChild(document.createElement('input')).type = 'password';
     const spy = vi.spyOn(document, 'querySelectorAll');
     const src = createObscuringSource({ document: document as never, onChange: () => undefined });
     src.start();

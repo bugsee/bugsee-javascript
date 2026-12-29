@@ -162,6 +162,8 @@ describe('a <head>-only batch is coalesced, not scanned per microtask (#848 item
     onChange: ReturnType<typeof vi.fn<(areas: SecureArea[]) => void>>;
     stop: () => void;
   } {
+    // something to know of: a page without anything to mask is not scanned at all (`quiet.ts`)
+    document.body.appendChild(document.createElement('input')).type = 'password';
     const spy = vi.spyOn(document, 'querySelectorAll');
     const onChange = vi.fn<(areas: SecureArea[]) => void>();
     const src = createObscuringSource({ document: document as never, onChange });

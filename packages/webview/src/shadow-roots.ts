@@ -77,8 +77,9 @@ export interface ShadowTracker {
   all(): QueryRoot[];
   /** Call `fn` synchronously for every root recorded from now on. Returns the unsubscribe. */
   subscribe(fn: RootListener): () => void;
-  /** Record the OPEN roots at or under `node` (and, recursively, inside them). Never throws. */
-  discover(node: unknown): void;
+  /** Record the OPEN roots at or under `node` (and, recursively, inside them). Never throws; false where not all could be read.
+   *  `look` is told of `node` and every element under it, so a caller needs no second pass over them. */
+  discover(node: unknown, look?: (element: unknown) => void): boolean;
   /** Re-wrap `attachShadow` when the page replaced our wrapper. Never throws. */
   ensure(): void;
 }
@@ -100,11 +101,13 @@ export function createShadowTracker(opts: {
   const wrapped = new WeakMap<object, unknown>();
   let lastGetter: unknown = NONE;
 
-  const safe = (fn: () => void): void => {
+  const safe = (fn: () => void): boolean => {
     try {
       fn();
+      return true;
     } catch (error) {
       onError?.(error);
+      return false;
     }
   };
 
@@ -158,23 +161,27 @@ export function createShadowTracker(opts: {
     discover(root);
   };
 
-  function discover(node: unknown): void {
-    safe(() => {
-      const el = node as RectElement | undefined;
-      const own = el?.shadowRoot;
-      if (own != null) {
-        add(own);
+  function discover(node: unknown, look?: (element: unknown) => void): boolean {
+    const own = safe(() => {
+      const root = (node as RectElement | undefined)?.shadowRoot;
+      if (root != null) {
+        add(root);
       }
+    });
+    const under = safe(() => {
+      look?.(node);
       const all =
         (node as { querySelectorAll?: object } | undefined)?.querySelectorAll &&
         queryAll<RectElement>(node, '*');
       for (let i = 0; all && i < all.length; i++) {
+        look?.(all[i]);
         const sr = (all[i] as RectElement).shadowRoot;
         if (sr != null) {
           add(sr);
         }
       }
     });
+    return own && under;
   }
 
   // This tracker's identity in a wrapper chain (see CHAIN).

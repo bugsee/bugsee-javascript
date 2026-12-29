@@ -671,7 +671,7 @@ describe('createObscuringSource: layout-only freshness', () => {
         roots: () => [],
         all: () => [bad as never, good as never],
         subscribe: () => () => undefined,
-        discover: () => undefined,
+        discover: () => true,
         ensure: () => undefined,
       },
       mutationObserver: class {
@@ -724,7 +724,7 @@ describe('createObscuringSource: layout-only freshness', () => {
         roots: () => [],
         all: () => [stuck as never],
         subscribe: () => () => undefined,
-        discover: () => undefined,
+        discover: () => true,
         ensure: () => undefined,
       },
       mutationObserver: class {
@@ -1023,7 +1023,7 @@ describe('createObscuringSource: layout-only freshness', () => {
       roots: () => [bad as never],
       all: () => [bad as never],
       subscribe: () => () => undefined,
-      discover: () => undefined,
+      discover: () => true,
       ensure: () => undefined,
     };
     const src = make({

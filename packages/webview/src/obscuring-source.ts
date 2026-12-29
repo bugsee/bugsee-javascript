@@ -21,6 +21,7 @@ import {
   setHas,
 } from './dom-reads';
 import type { SecureArea } from './protocol';
+import { anyShown, mayHold, nothingIn, retouched } from './quiet';
 import { createSecureWatch } from './secure-watch';
 import {
   getShadowTracker,
@@ -287,6 +288,9 @@ export function createObscuringSource(opts: {
   intersectionObserver?: Parameters<typeof createSecureWatch>[0]['intersectionObserver'];
   /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
   signature?: () => string;
+  /** Has the owner nothing of its own that a change of this document could touch? Asked before the source stops reading
+   *  a page on which nothing is known. */
+  idle?: () => boolean;
   /** Told first on every DOM mutation batch, with its records (and on every backstop poll, where no ResizeObserver exists, without): what the composer caches about frames is stale. */
   onDomChange?: (records?: ArrayLike<unknown>) => void;
   /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
@@ -315,6 +319,10 @@ export function createObscuringSource(opts: {
   let sent: SecureArea[] | undefined;
   let unreadable = 0;
   let netted = false; // a whole-frame post stands, for a push path that threw
+  /** Nothing is known of: a change that brings nothing to mask needs no read (`quiet.ts`). */
+  let quiet = false;
+  /** A shadow root could not be watched: what happens in it names nothing, so the page is never taken as quiet. */
+  let blind = false;
   /**
    * A push path that threw may leave native with the rects of a page that has since changed: post the whole frame, once
    * until a collection succeeds again (#907).
@@ -322,6 +330,7 @@ export function createObscuringSource(opts: {
   const fail = (error: unknown): void => {
     onError?.(error);
     sent = undefined; // native may hold the whole frame, or a stale set: the end of a scroll hold posts again (#953)
+    quiet = false;
     if (started && !netted) {
       netted = true;
       lastSig = undefined; // the next good set is posted, whatever it is: that lifts this one
@@ -337,6 +346,7 @@ export function createObscuringSource(opts: {
   // failure obscures the whole frame instead.
   const recompute = (): void => {
     lastSig = undefined; // a posted set is no longer the baseline
+    quiet = false;
     try {
       sent = collectToPost();
       onChange(sent);
@@ -365,6 +375,13 @@ export function createObscuringSource(opts: {
         onChange(next);
       }
       netted = false;
+      // (`lastSig` is no longer `sig` where the owner held the post back and asked to be told again)
+      quiet =
+        !blind &&
+        lastSig === sig &&
+        next.length === 0 &&
+        (opts.idle?.() ?? true) &&
+        nothingIn(document, shadow);
     } catch (error) {
       fail(error);
     }
@@ -530,9 +547,11 @@ export function createObscuringSource(opts: {
         // Native may now hold another set than the one posted, so the end of a scroll hold must not compare with that one (#953).
         if (JSONStringify(now) !== JSONStringify(sent)) {
           sent = undefined;
+          quiet = false;
         }
       } catch {
         sent = undefined; // a page's own `toJSON`
+        quiet = false;
       }
       netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
       return now;
@@ -542,6 +561,7 @@ export function createObscuringSource(opts: {
     refresh,
     invalidate(undelivered = false): void {
       lastSig = undefined;
+      quiet = false;
       if (undelivered) {
         sent = undefined;
       }
@@ -572,6 +592,8 @@ export function createObscuringSource(opts: {
       until = 0;
       running = 0;
       lastSig = undefined;
+      quiet = false;
+      blind = false;
       watch.stop();
       lastFocusEvent = undefined; // an Event keeps its target alive
       for (const root of shadow.all()) {
@@ -689,27 +711,47 @@ export function createObscuringSource(opts: {
           // knows it was secret. The replacement match below needs it latched to see the swap (#773).
           // By index, here and below: a page may replace how a list iterates (#907).
           const batch = records ?? [];
+          let flipped = false;
           for (let r = 0; r < batch.length; r += 1) {
-            latchSensitiveTypeFlip(batch[r] as (typeof batch)[number]);
+            flipped = latchSensitiveTypeFlip(batch[r] as (typeof batch)[number]) || flipped;
           }
           // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
           // (an observer hands a real array; the type here is looser only for stand-ins)
-          latchSensitiveReplacements(batch as Parameters<typeof latchSensitiveReplacements>[0]);
+          const swapped = latchSensitiveReplacements(
+            batch as Parameters<typeof latchSensitiveReplacements>[0],
+          );
           cover?.latched();
-          opts.onDomChange?.(records); // after the latches: a throw in it must not cost one
-          // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
-          // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
+          // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only
+          // batch, since a displayed <head> can hold a host (#848). The same pass says whether anything to mask came.
           const before = found;
+          let came = false;
+          let read = true;
+          const look = (element: unknown): void => {
+            came ||= mayHold(element);
+          };
           for (let r = 0; r < batch.length; r += 1) {
-            const came = (batch[r] as (typeof batch)[number]).addedNodes ?? [];
-            const count = listLength(came);
+            const added = (batch[r] as (typeof batch)[number]).addedNodes ?? [];
+            const count = listLength(added);
             for (let a = 0; a < count; a += 1) {
-              shadow.discover(came[a]);
+              read = shadow.discover(added[a], look) && read;
             }
           }
-          if (found !== before) {
-            opts.onDomChange?.(records); // again: a root just found may hold frames
+          // A page on which nothing is known is read no further where the batch brought nothing to mask. (A latch may mark a field
+          // the batch does not name: a swap, one added before the secret one left; a flip, one inside the wrapper that flipped.)
+          if (
+            quiet &&
+            read &&
+            !came &&
+            found === before &&
+            !flipped &&
+            !anyShown(swapped) &&
+            !retouched(batch)
+          ) {
+            followRoots();
+            return;
           }
+          quiet = false;
+          opts.onDomChange?.(records); // after the latches and the roots: a throw in it must not cost either
           if (headOnly(records)) {
             // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
             // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
@@ -739,6 +781,8 @@ export function createObscuringSource(opts: {
       try {
         observeRoot(root);
       } catch (error) {
+        blind = true;
+        quiet = false;
         onError?.(error);
       }
     };
@@ -749,6 +793,7 @@ export function createObscuringSource(opts: {
     detach.push(
       shadow.subscribe((root) => {
         found += 1;
+        quiet = false;
         watch(root);
         pulse(0); // a new tree may already hold secure fields
       }),

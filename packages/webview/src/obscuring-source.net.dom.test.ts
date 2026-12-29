@@ -25,7 +25,7 @@ const make = (options: { poll?: boolean } = {}) => {
     ...real,
     discover: (node: unknown) => {
       fail('discover');
-      real.discover(node as never);
+      return real.discover(node as never);
     },
     all: () => {
       fail('all');

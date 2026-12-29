@@ -702,6 +702,28 @@ describe('discover()', () => {
     expect(t.roots()).toEqual([root]);
   });
 
+  it('tells a caller of the node and of every element under it, and answers false where it could not read', () => {
+    const t = createShadowTracker({ proto: {} });
+    const inner = { shadowRoot: null };
+    const node = { shadowRoot: null, querySelectorAll: () => [inner] };
+    const looks: unknown[] = [];
+    expect(t.discover(node, (element) => looks.push(element))).toBe(true);
+    expect(looks).toEqual([node, inner]);
+    const unreadable = {
+      shadowRoot: null,
+      querySelectorAll: () => {
+        throw new Error('query');
+      },
+    };
+    expect(t.discover(unreadable)).toBe(false);
+    const own = {
+      get shadowRoot(): never {
+        throw new Error('root');
+      },
+    };
+    expect(t.discover(own)).toBe(false);
+  });
+
   it('records a root once however often it is discovered', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
