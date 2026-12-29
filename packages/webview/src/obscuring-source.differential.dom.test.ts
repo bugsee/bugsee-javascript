@@ -1,11 +1,27 @@
 // @vitest-environment jsdom
+import { latchSensitiveInput } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectSecureAreas, createObscuringSource } from './obscuring-source';
 import { getShadowTracker } from './shadow-roots';
 
 // Random changes to a page, with shadow roots, frames, a replaced body or root element and reads that throw in between:
 // after every step, what the source last posted is what a full read of the page finds. The source reads no more than the
-// records name while it knows of nothing, so this is what holds that shortcut to the full query.
+// records name while it knows of nothing, so this is what holds that shortcut to the full query. That read is told of every
+// root this test made, closed ones included, not of those the source's tracker heard of.
+// Also in the mix: a page that replaces `attachShadow`, wrappers latched and released by `.bugsee-show`, hosts with a root
+// moved about, and nodes that took their own `querySelectorAll` away.
+
+/** A polyfill's `attachShadow`, over the platform's own as a page that loaded before the wrapper would have saved it. One
+ *  function for the whole run: the tracker wraps a bounded number of different ones. */
+const polyfill = vi.hoisted(() => {
+  if (typeof Element === 'undefined') {
+    return undefined;
+  }
+  const platform = Element.prototype.attachShadow;
+  return function (this: Element, init: ShadowRootInit) {
+    return platform.call(this, init);
+  };
+});
 
 const failing = vi.hoisted(() => {
   const state = { rect: false };
@@ -125,8 +141,14 @@ const run = async (seed: number, steps: number): Promise<number> => {
     ...made.filter((e) => e.localName === 'div'),
   ];
   const any = (): Element | undefined => (made.length === 0 ? undefined : pick(made));
-  const step = (): string => {
-    const kind = random(16);
+  const password = (): HTMLInputElement => {
+    const field = document.createElement('input');
+    field.type = 'password';
+    made.push(field);
+    return field;
+  };
+  const step = async (): Promise<string> => {
+    const kind = random(20);
     const target = any();
     switch (kind) {
       case 0:
@@ -192,6 +214,38 @@ const run = async (seed: number, steps: number): Promise<number> => {
       case 14:
         pick(containers()).append(document.createElement('i'), document.createElement('u'));
         return 'plain';
+      case 16: {
+        // a polyfill takes `attachShadow` over, the page goes on changing, and then a component makes a closed root
+        // (no fault in this step: a batch that throws before the roots are read re-wraps nothing, on main as here)
+        failSink = false;
+        failOwner = false;
+        failing.rect = false;
+        Element.prototype.attachShadow = polyfill as typeof Element.prototype.attachShadow;
+        document.body.append(document.createElement('i'));
+        await settle();
+        const host = document.createElement('div');
+        made.push(host);
+        document.body.append(host);
+        const root = host.attachShadow({ mode: 'closed' });
+        roots.push(root);
+        root.append(password());
+        return 'replaced attachShadow';
+      }
+      case 17: {
+        const wrappers = made.filter((e) => e.localName === 'div');
+        if (wrappers.length > 0) {
+          latchSensitiveInput(pick(wrappers));
+        }
+        pick(containers()).append(document.createElement('i'));
+        return 'latch a wrapper';
+      }
+      case 18: {
+        const holder = document.createElement('div');
+        holder.append(password());
+        Object.defineProperty(holder, 'querySelectorAll', { value: null });
+        pick(containers()).append(holder);
+        return 'no query';
+      }
       default:
         pick(containers()).append(element(), element());
         return 'two';
@@ -201,6 +255,8 @@ const run = async (seed: number, steps: number): Promise<number> => {
     [document, ...(tracker.all() as unknown as ShadowRoot[])].some(
       (tree) => tree.querySelector(FRAMES) !== null,
     );
+  /** Every root this test made whose host is in the page. */
+  const known = { ...tracker, roots: () => roots.filter((root) => root.host.isConnected) };
   const log: string[] = [];
   try {
     await settle();
@@ -213,7 +269,10 @@ const run = async (seed: number, steps: number): Promise<number> => {
       const before = told;
       const hadFrame = framed();
       // did the step change a tree the source watches?
-      const witness = new MutationObserver(() => undefined);
+      let seen = 0;
+      const witness = new MutationObserver((records) => {
+        seen += records.length;
+      });
       for (const tree of [document, ...(tracker.all() as unknown as ShadowRoot[])]) {
         witness.observe(tree, {
           childList: true,
@@ -222,8 +281,8 @@ const run = async (seed: number, steps: number): Promise<number> => {
           characterData: true,
         });
       }
-      const name = step();
-      const changed = witness.takeRecords().length > 0;
+      const name = await step();
+      const changed = seen + witness.takeRecords().length > 0;
       witness.disconnect();
       log.push(`${name}${fault < 3 ? `!${fault}` : ''}`);
       await settle();
@@ -232,7 +291,8 @@ const run = async (seed: number, steps: number): Promise<number> => {
       failOwner = false;
       failing.rect = false;
       if (told === before) {
-        quietBatches += 1;
+        // (a step the observers saw nothing of proves nothing)
+        quietBatches += changed ? 1 : 0;
         // the owner hears of every change while there is a frame element to read
         expect({ seed, log, told: !(hadFrame && framed() && changed) }).toMatchObject({
           told: true,
@@ -250,12 +310,13 @@ const run = async (seed: number, steps: number): Promise<number> => {
       expect({ seed, log, posted }).toEqual({
         seed,
         log,
-        posted: collectSecureAreas(document, {}, tracker),
+        posted: collectSecureAreas(document, {}, known),
       });
     }
   } finally {
     source.stop();
     for (const e of made) e.remove();
+    tracker.ensure(); // back over whatever replaced it
   }
   return quietBatches;
 };

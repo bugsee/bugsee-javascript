@@ -8,7 +8,7 @@ import {
   ReflectGet,
   ReflectGetOwnPropertyDescriptor,
 } from '@bugsee/util';
-import { deref, isConnected, queryAll, SetCtor } from './dom-reads';
+import { deref, isConnected, nodeType, queryAll, SetCtor } from './dom-reads';
 
 // Shadow-root tracking for the obscuring source.
 //
@@ -170,8 +170,10 @@ export function createShadowTracker(opts: {
     });
     const under = safe(() => {
       look?.(node);
+      // (an element is listed whatever its own `querySelectorAll` says: a page can take that away, not the pinned one)
       const all =
-        (node as { querySelectorAll?: object } | undefined)?.querySelectorAll &&
+        ((node as { querySelectorAll?: object } | undefined)?.querySelectorAll ||
+          (node != null && nodeType(node) === 1)) &&
         queryAll<RectElement>(node, '*');
       for (let i = 0; all && i < all.length; i++) {
         look?.(all[i]);

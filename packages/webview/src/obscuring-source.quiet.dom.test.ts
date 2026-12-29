@@ -181,6 +181,50 @@ describe('a page on which nothing is known', () => {
     expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
   });
 
+  it('is not quiet while a field is in the page, even one no collection takes', async () => {
+    await quietPage();
+    add(base(), '<input class="bugsee-show">');
+    await tick();
+    expect(await queries(() => add(base(), '<i></i>'))).toBeGreaterThan(0);
+  });
+
+  it('sees a field inside an added node whose own query was taken away', async () => {
+    const s = await quietPage();
+    const holder = document.createElement('div');
+    holder.innerHTML = '<p><input type="password"></p>';
+    Object.defineProperty(holder, 'querySelectorAll', { value: null });
+    base().append(holder);
+    await tick();
+    expect(masked(s.posts)).toEqual(['text']);
+  });
+
+  it('masks the field of a wrapper once it is no longer opted out', async () => {
+    const s = await quietPage();
+    const holder = document.createElement('div');
+    latchSensitiveInput(holder);
+    holder.className = 'bugsee-show';
+    add(holder, '<input type="text">');
+    base().append(holder);
+    await tick();
+    holder.className = '';
+    await tick();
+    expect(masked(s.posts)).toEqual(['text']);
+  });
+
+  it('masks the field of a known root whose host is moved into a latched wrapper', async () => {
+    const s = await quietPage({ shadow: getShadowTracker() });
+    const host = add(base(), '<div></div>');
+    add(host.attachShadow({ mode: 'open' }), '<input type="text">');
+    const holder = add(base(), '<section></section>');
+    latchSensitiveInput(holder);
+    add(base(), '<i></i>');
+    await tick();
+    s.posts.length = 0;
+    holder.append(host);
+    await tick();
+    expect(masked(s.posts)).toEqual(['text']);
+  });
+
   it('is not quiet while there is a frame element', async () => {
     await quietPage();
     base().append(document.createElement('iframe'));
@@ -196,6 +240,27 @@ describe('a page on which nothing is known', () => {
     add(base(), '<i></i>');
     await tick();
     expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
+  });
+
+  // a closed root made through a replacement that was never wrapped again can not be found afterwards, by anything
+  it('wraps a replaced attachShadow again at a batch it reads no further', async () => {
+    const native = Element.prototype.attachShadow;
+    try {
+      const s = await quietPage({ shadow: createShadowTracker({}) });
+      const wrapped = Element.prototype.attachShadow;
+      // a polyfill assigns its own, which passes through to the one it saved
+      Element.prototype.attachShadow = function (this: Element, init: ShadowRootInit) {
+        return native.call(this, init);
+      };
+      expect(await queries(() => add(base(), '<i></i>'))).toBe(0);
+      const host = add(base(), '<div></div>');
+      host.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+      await tick();
+      expect(masked(s.posts)).toEqual(['text']);
+      expect(Element.prototype.attachShadow).not.toBe(wrapped);
+    } finally {
+      Element.prototype.attachShadow = native;
+    }
   });
 
   it('keeps watching a body that was replaced', async () => {
@@ -268,6 +333,52 @@ describe('a page on which nothing is known', () => {
     add(base(), '<i></i>');
     await tick();
     expect(s.domChange).toHaveBeenCalled();
+  });
+
+  it('is not quiet where the first of two added nodes could not be read', async () => {
+    const real = createShadowTracker({ proto: {} });
+    const s = await quietPage({
+      shadow: {
+        ...real,
+        discover: (node, look) => (node as Element).localName !== 'b' && real.discover(node, look),
+      },
+    });
+    base().append(document.createElement('b'), document.createElement('i'));
+    await tick();
+    expect(s.domChange).toHaveBeenCalled();
+  });
+
+  it('keeps a flip in mind past the records that follow it', async () => {
+    const s = await quietPage();
+    base().setAttribute('type', 'password');
+    const holder = add(base(), '<div><input type="text"></div>').parentElement as HTMLElement;
+    await tick();
+    holder.removeAttribute('type');
+    base().append(document.createElement('i'));
+    base().setAttribute('data-x', '1');
+    await tick();
+    expect(masked(s.posts)).toEqual(['text']);
+  });
+
+  it('stays loud until a candidate that came in <head> has been read', async () => {
+    await quietPage();
+    add(document.head, '<b class="bugsee-hide">x</b>');
+    await tick(); // left to the sample, which is not due yet
+    expect(await queries(() => add(base(), '<i></i>'))).toBeGreaterThan(0);
+  });
+
+  it('is not quiet after a pull whose set could not be written out', async () => {
+    const s = await quietPage();
+    const json = Array.prototype as unknown as { toJSON?: () => unknown };
+    json.toJSON = () => {
+      throw new Error('toJSON');
+    };
+    try {
+      s.source.snapshot();
+    } finally {
+      delete json.toJSON;
+    }
+    expect(await queries(() => add(base(), '<i></i>'))).toBeGreaterThan(0);
   });
 
   it('is not quiet where the tracked roots cannot be read', async () => {

@@ -67,26 +67,35 @@ describe('nothingIn', () => {
     fragment.append(el(html));
     return fragment;
   };
-  const roots = (connected: unknown[], detached: unknown[] = []) => ({
-    all: () => [...connected, ...detached],
-    roots: () => connected,
+  const roots = (...tracked: unknown[]) => ({ all: () => tracked });
+
+  it('is true only of a page and roots without a candidate', () => {
+    expect(nothingIn(document, roots(tree('<i></i>'), tree('<b></b>')))).toBe(true);
   });
 
-  it('a frame element anywhere is something', () => {
-    expect(nothingIn(document, roots([]))).toBe(true);
-    expect(nothingIn(document, roots([tree('<iframe></iframe>')]))).toBe(false);
-    expect(nothingIn(document, roots([], [tree('<embed>')]))).toBe(false);
-    document.body.append(document.createElement('object'));
-    expect(nothingIn(document, roots([]))).toBe(false);
+  it.each([
+    '<input>',
+    '<input type="hidden" class="bugsee-show">',
+    '<div><b class="bugsee-hide"></b></div>',
+    '<iframe></iframe>',
+    '<embed>',
+    '<object></object>',
+  ])('finds %s in any root', (html) => {
+    expect(nothingIn(document, roots(tree('<i></i>'), tree(html)))).toBe(false);
   });
 
-  it('a field counts only in a root outside the page: the others were just collected', () => {
-    document.body.append(el('<input>'));
-    expect(nothingIn(document, roots([tree('<input>')]))).toBe(true);
-    expect(nothingIn(document, roots([], [tree('<input>')]))).toBe(false);
+  it('finds a <frame>', () => {
+    const fragment = document.createDocumentFragment();
+    fragment.append(document.createElement('frame'));
+    expect(nothingIn(document, roots(fragment))).toBe(false);
+  });
+
+  it('finds one in the document', () => {
+    document.body.append(el('<input class="bugsee-show">'));
+    expect(nothingIn(document, roots())).toBe(false);
   });
 
   it('a stand-in that cannot be asked is something', () => {
-    expect(nothingIn({ querySelectorAll: () => [] }, roots([]))).toBe(false);
+    expect(nothingIn({ querySelectorAll: () => [] }, roots())).toBe(false);
   });
 });

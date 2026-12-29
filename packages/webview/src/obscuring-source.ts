@@ -723,7 +723,6 @@ export function createObscuringSource(opts: {
           cover?.latched();
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only
           // batch, since a displayed <head> can hold a host (#848). The same pass says whether anything to mask came.
-          const before = found;
           let came = false;
           let read = true;
           const look = (element: unknown): void => {
@@ -738,15 +737,9 @@ export function createObscuringSource(opts: {
           }
           // A page on which nothing is known is read no further where the batch brought nothing to mask. (A latch may mark a field
           // the batch does not name: a swap, one added before the secret one left; a flip, one inside the wrapper that flipped.)
-          if (
-            quiet &&
-            read &&
-            !came &&
-            found === before &&
-            !flipped &&
-            !anyShown(swapped) &&
-            !retouched(batch)
-          ) {
+          if (quiet && read && !came && !flipped && !anyShown(swapped) && !retouched(batch)) {
+            // (every read of the roots does this; a closed root made while our wrapper is replaced is lost for good)
+            shadow.ensure();
             followRoots();
             return;
           }
@@ -782,7 +775,6 @@ export function createObscuringSource(opts: {
         observeRoot(root);
       } catch (error) {
         blind = true;
-        quiet = false;
         onError?.(error);
       }
     };

@@ -6,9 +6,6 @@ import { isConnected, matches, nodeType, queryOne } from './dom-reads';
 
 /** What could ever be collected or placed: an input can turn secret, the rest is masked or holds a frame. */
 export const CANDIDATE_SELECTOR = 'input, .bugsee-hide, iframe, frame, object, embed';
-/** In a tree the collection has just read and found nothing in, only a frame is left to know of. */
-const FRAME_ELEMENTS = 'iframe, frame, object, embed';
-
 /** Is this node an element that could be one of them? What cannot be read could be. */
 export const mayHold = (node: unknown): boolean => {
   try {
@@ -45,29 +42,19 @@ export const anyShown = (nodes: readonly unknown[]): boolean => {
 };
 
 /**
- * Is there nothing to know of in `document` and `roots`, given that a collection has just found nothing? A root whose host
- * is not in the page was not collected, so any candidate in it counts: a latched field there matches no selector for a
- * secret any more.
+ * Is there no element in `document` or `roots` that could ever be one of them? Asked of the trees themselves, not of what
+ * a collection took: a field it leaves out (`.bugsee-show`, a host outside the page) can be taken later by a change that
+ * names another element.
  */
-export const nothingIn = (
-  document: unknown,
-  roots: { all(): readonly unknown[]; roots(): readonly unknown[] },
-): boolean => {
-  const none = (tree: unknown, selector: string): boolean => queryOne(tree, selector) === null;
-  if (!none(document, FRAME_ELEMENTS)) {
+export const nothingIn = (document: unknown, roots: { all(): readonly unknown[] }): boolean => {
+  const none = (tree: unknown): boolean => queryOne(tree, CANDIDATE_SELECTOR) === null;
+  if (!none(document)) {
     return false;
   }
-  const collected = roots.roots();
   const tracked = roots.all();
-  // by index: a page may replace how an array is searched or iterated (#907). Both lists keep the same order.
-  let next = 0;
+  // by index: a page may replace how an array is searched or iterated (#907)
   for (let r = 0; r < tracked.length; r += 1) {
-    const root = tracked[r];
-    const read = root === collected[next];
-    if (read) {
-      next += 1;
-    }
-    if (!none(root, read ? FRAME_ELEMENTS : CANDIDATE_SELECTOR)) {
+    if (!none(tracked[r])) {
       return false;
     }
   }
