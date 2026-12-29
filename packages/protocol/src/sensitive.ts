@@ -213,7 +213,8 @@ export const SENSITIVE_URL_KEYS: ReadonlySet<string> = new Set([
  *
  * Overlaps with {@link SENSITIVE_KEY_SUBSTRINGS} (`secret`, `api`, `private`, `auth`, `otp`) are not repeated.
  */
-const SECRET_KEY_WORDS = [
+/** Exported, with the pattern, for its test only. */
+export const SECRET_KEY_WORDS = [
   'access',
   'account',
   'admin',
@@ -241,7 +242,7 @@ const SECRET_KEY_WORDS = [
   'subscription',
   'user',
 ];
-const SECRET_CODE_WORDS = [
+export const SECRET_CODE_WORDS = [
   'access',
   'activation',
   'backup',
@@ -270,7 +271,7 @@ const SECRET_CODE_WORDS = [
   'verify',
 ];
 /** Optional vendor prefixes: `X-Access-Key`, `AWSAccessKeyId`. */
-const SECRET_COMPOUND = new RegExp(
+export const SECRET_COMPOUND = new RegExp(
   `^(?:x|aws|amz)?(?:(?:${SECRET_KEY_WORDS.join('|')})+key(?:id)?|(?:${SECRET_CODE_WORDS.join('|')})+code)$`,
 );
 /** No credential name is longer; the cap also bounds the repetition above on a hostile 8 KB key. */
@@ -331,4 +332,7 @@ export const isUrlCredentialName = (name: string): boolean =>
 
 const isSensitiveUrlName = (normalized: string): boolean =>
   SENSITIVE_URL_KEYS.has(normalized) ||
-  (normalized.length <= MAX_COMPOUND_LENGTH && SECRET_COMPOUND.test(normalized));
+  (normalized.length <= MAX_COMPOUND_LENGTH &&
+    // the only endings {@link SECRET_COMPOUND} can match, tested first so a cold page does not compile it for every `?v=1` (#1044)
+    (normalized.endsWith('key') || normalized.endsWith('keyid') || normalized.endsWith('code')) &&
+    SECRET_COMPOUND.test(normalized));

@@ -309,7 +309,7 @@ class ResourceTimingSourceImpl
     this.#maxPerSession = options.maxPerSession ?? DEFAULT_MAX_PER_SESSION;
     this.#tokens = this.#burst;
     this.#timeOrigin = env.timeOrigin ?? env.performance?.timeOrigin ?? env.now() - this.#now();
-    this.#deferral = options.defer?.<Queued>((batch) => this.#writeQueued(batch));
+    this.#deferral = options.defer?.<Queued>((next) => this.#writeQueued(next));
     this.#claimSources.push(...(options.claims ?? []));
     this.#failureSources.push(...(options.failureSources ?? []));
   }
@@ -455,9 +455,10 @@ class ResourceTimingSourceImpl
     deferral.add(queued);
   }
 
-  #writeQueued(batch: readonly Queued[]): void {
+  #writeQueued(next: () => Queued | undefined): void {
     this.#grouped(() => {
-      for (const { entry, initiator, at } of batch) {
+      for (let item = next(); item !== undefined; item = next()) {
+        const { entry, initiator, at } = item;
         try {
           this.#write(entry, initiator, at);
         } catch (error) {

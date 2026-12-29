@@ -186,3 +186,20 @@ describe('createAfterLoadScheduler', () => {
     expect(f.listeners).toHaveLength(0);
   });
 });
+
+describe('createAfterLoadScheduler: what a run is told about its time', () => {
+  it('hands the idle deadline on, says `all` in a hidden document, and nothing from a plain timer', () => {
+    const idle = fake('complete');
+    const seen: unknown[] = [];
+    idle.schedule((budget) => seen.push(budget));
+    const deadline = { didTimeout: false, timeRemaining: () => 7 };
+    for (const i of idle.idles.splice(0)) (i.cb as (d: unknown) => void)(deadline);
+    const plain = fake('complete', false);
+    plain.schedule((budget) => seen.push(budget));
+    for (const t of plain.timers) (t.cb as (lateness: number) => void)(12);
+    const hidden = fake();
+    hidden.document.visibilityState = 'hidden';
+    hidden.schedule((budget) => seen.push(budget));
+    expect(seen).toEqual([deadline, undefined, { all: true }]);
+  });
+});

@@ -1273,13 +1273,17 @@ describe('deferred writing (`defer`)', () => {
       {},
       {
         ...opts,
-        defer: deferredWrites((run) => {
-          const job = { run, cancelled: false };
-          planned.push(job);
-          return () => {
-            job.cancelled = true;
-          };
-        }),
+        defer: deferredWrites(
+          (run) => {
+            const job = { run, cancelled: false };
+            planned.push(job);
+            return () => {
+              job.cancelled = true;
+            };
+          },
+          undefined,
+          () => 0,
+        ), // a frozen clock: how much a run writes is deferred-writes.test.ts
         group: (run) => {
           rowsInGroup = t.rows.length;
           run();
