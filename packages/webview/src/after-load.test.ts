@@ -186,3 +186,54 @@ describe('createAfterLoadScheduler', () => {
     expect(f.listeners).toHaveLength(0);
   });
 });
+
+describe('createAfterLoadScheduler: what a run is told about its time', () => {
+  it('hands the idle deadline on, says `all` in a hidden document, and nothing from a plain timer', () => {
+    const idle = fake('complete');
+    const seen: unknown[] = [];
+    idle.schedule((budget) => seen.push(budget));
+    const deadline = { didTimeout: false, timeRemaining: () => 7 };
+    for (const i of idle.idles.splice(0)) (i.cb as (d: unknown) => void)(deadline);
+    const plain = fake('complete', false);
+    plain.schedule((budget) => seen.push(budget));
+    for (const t of plain.timers) (t.cb as (lateness: number) => void)(12);
+    const hidden = fake();
+    hidden.document.visibilityState = 'hidden';
+    hidden.schedule((budget) => seen.push(budget));
+    expect(seen).toEqual([deadline, undefined, { all: true }]);
+  });
+});
+
+describe('createAfterLoadScheduler: a page that is never idle', () => {
+  it('asks for the next run sooner after one that only the timeout brought, and as before after an idle one', () => {
+    const timeouts: number[] = [];
+    const callbacks: Array<(deadline?: unknown) => void> = [];
+    const window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      requestIdleCallback: (cb: (deadline?: never) => void, options: { timeout: number }) => {
+        callbacks.push(cb as (deadline?: unknown) => void);
+        timeouts.push(options.timeout);
+        return 0;
+      },
+    };
+    const schedule = createAfterLoadScheduler(window, { readyState: 'complete' });
+    const run = (deadline?: unknown): void => {
+      schedule(() => {});
+      (callbacks.pop() as (d?: unknown) => void)(deadline);
+    };
+    run({ didTimeout: true });
+    run({ didTimeout: false });
+    run(
+      Object.defineProperty({}, 'didTimeout', {
+        get: () => {
+          throw new Error('replaced');
+        },
+      }),
+    );
+    run();
+    expect(timeouts).toEqual([500, 50, 500, 500]);
+  });
+});
