@@ -88,12 +88,38 @@ const LATE_MS = 300;
 /** A page that renders nothing for this long after the move fails the case: nothing can be judged then. */
 const NO_RENDER_MS = 10_000;
 
-/** One area, on the field's rect (WebKit rounds a sub-frame's by a fraction of a pixel). */
-function follows(areas: Area[], expected: Area): void {
-  expect(areas).toHaveLength(1);
-  for (const side of ['top', 'left', 'right', 'bottom'] as const) {
-    expect(Math.abs((areas[0] as Area)[side] - expected[side]), side).toBeLessThan(1);
-  }
+/** A narrower set is posted this long after two frames have followed the change (#1021). */
+const NARROW_MS = 500;
+/** The wait after which a move's last post has arrived. */
+const SETTLE_MS = 600 + NARROW_MS;
+/** An old place this close to the new one is not worth a message: the posted area may stay that much larger. */
+const SLACK_PX = 8;
+
+/** Does `area` cover `target`, to a pixel (WebKit rounds a sub-frame's rect by a fraction of one)? */
+const covers = (area: Area, target: Area): boolean =>
+  area.top < target.top + 1 &&
+  area.left < target.left + 1 &&
+  area.bottom > target.bottom - 1 &&
+  area.right > target.right - 1;
+
+/** Does `area` reach no more than `slack` px beyond `expected` on any side? */
+const near = (area: Area, expected: Area, slack: number): boolean =>
+  area.top > expected.top - slack - 1 &&
+  area.left > expected.left - slack - 1 &&
+  area.bottom < expected.bottom + slack + 1 &&
+  area.right < expected.right + slack + 1;
+
+/**
+ * Is the mask on `expected`: it is covered, and no area reaches more than `slack` px beyond it? Without slack that is one area. With it,
+ * the old place of a move within the slack may still be listed beside the new one: no message is sent to give that back (#1021).
+ */
+const isOn = (areas: Area[], expected: Area, slack = 0): boolean =>
+  (slack > 0 || areas.length === 1) &&
+  areas.some((area) => covers(area, expected)) &&
+  areas.every((area) => near(area, expected, slack));
+
+function follows(areas: Area[], expected: Area, slack = 0): void {
+  expect(isOn(areas, expected, slack), JSON.stringify({ areas, expected, slack })).toBe(true);
 }
 
 describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name', (engine) => {
@@ -248,6 +274,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         last = performance.now();
       }, 10);
     });
+    // what may be on screen when the move is made
+    const prior = await pulled(page);
     const from = await page.evaluate(
       () => (window as unknown as { __posts: string[] }).__posts.length,
     );
@@ -290,7 +318,14 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         right: now.right + x,
         bottom: now.bottom + y,
       };
-      const at = async (): Promise<number> => {
+      const newPlace = expected;
+      // a move within the slack need not be told apart from the old place
+      const moved = [now.top - before.top, now.left - before.left]
+        .concat([now.right - before.right, now.bottom - before.bottom])
+        .some((by) => Math.abs(by) > SLACK_PX);
+      const slack = moved ? 0 : SLACK_PX;
+      /** The first `secure` posted since the act that `wanted` accepts: when, and what. */
+      const posted = async (wanted: (areas: Area[]) => boolean): Promise<[number, Area[]]> => {
         const trace = await page.evaluate(
           () => (window as unknown as { __trace: [number, string][] }).__trace,
         );
@@ -299,17 +334,21 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           const message = JSON.parse(what.slice(5)) as { k?: string; p?: unknown };
           if (message.k !== 'secure') continue;
           const p = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
-          const areas = p as Area[];
-          const near = (['top', 'left', 'right', 'bottom'] as const).every(
-            (side) => Math.abs((areas[0]?.[side] ?? Number.NaN) - (expected as Area)[side]) < 1,
-          );
-          if (areas.length === 1 && near) return time - acted;
+          if (wanted(p as Area[])) return [time - acted, p as Area[]];
         }
-        return Number.POSITIVE_INFINITY;
+        return [Number.POSITIVE_INFINITY, []];
       };
+      const coversNew = (areas: Area[]): boolean => areas.some((area) => covers(area, newPlace));
+      const exact = (areas: Area[]): boolean => isOn(areas, newPlace, slack);
       await expect
-        .poll(at, { timeout: 5000, interval: 25, message: 'the moved field was never posted' })
+        .poll(async () => (await posted(exact))[0], {
+          timeout: 5000,
+          interval: 25,
+          message: 'the moved field was never posted',
+        })
         .toBeLessThan(Number.POSITIVE_INFINITY);
+      const [firstAt, first] = await posted(coversNew);
+      const [exactAt] = await posted(exact);
       // of each stall of the page's thread, what fell between that update and the post: the rest could not delay it
       const stall = await page.evaluate(
         ([since, until]) =>
@@ -319,14 +358,28 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
               ([time, gap]) => Math.min(time, until) - Math.max(since, time - gap),
             ),
           ),
-        [rendered, acted + (await at())] as const,
+        [rendered, acted + exactAt] as const,
       );
       expect(
-        (await at()) - unrendered,
-        'ms from the first rendering update after the move to its post',
+        firstAt - unrendered,
+        'ms from the first rendering update after the move to the post that covers it',
       ).toBeLessThan(LATE_MS + stall);
-      follows(await pushed(page), expected);
-      follows(await pulled(page), expected);
+      // until two frames have run, the old place is still covered (#1021)
+      for (const old of prior) {
+        expect(
+          first.some((area) => covers(area, old)),
+          `old place ${JSON.stringify(old)} in ${JSON.stringify(first)}`,
+        ).toBe(true);
+      }
+      expect(
+        exactAt - unrendered,
+        'ms from the first rendering update after the move to the post of it alone',
+      ).toBeLessThan(LATE_MS + NARROW_MS + stall);
+      follows(await pushed(page), expected, slack);
+      // a pull once two frames have run answers it alone, the old place given up
+      await expect
+        .poll(async () => isOn(await pulled(page), newPlace), { timeout: 1000 })
+        .toBe(true);
     } catch (error) {
       const state = await page.evaluate(() => {
         const w = window as unknown as {
@@ -471,7 +524,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.waitForTimeout(600);
     follows(await pushed(page), { top: 90, left: 60, right: 160, bottom: 120 });
     await child.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     follows(await pushed(page), { top: 280, left: 60, right: 160, bottom: 310 });
     follows(await pulled(page), { top: 280, left: 60, right: 160, bottom: 310 });
     release();
@@ -560,17 +613,23 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       );
     const move = (child: ReturnType<Page['mainFrame']>): Promise<unknown> =>
       child.evaluate("document.getElementById('s').sheet.cssRules[0].style.left = '150px'");
-    const covered = async (page: Page, child: ReturnType<Page['mainFrame']>): Promise<void> => {
+    const fieldAt = async (child: ReturnType<Page['mainFrame']>): Promise<Area> => {
       const r = await child.evaluate(() => {
         const box = (document.getElementById('f') as HTMLElement).getBoundingClientRect();
         return { top: box.top, left: box.left, right: box.right, bottom: box.bottom };
       });
-      follows(await pushed(page), {
+      return {
         top: r.top + 80,
         left: r.left + 50,
         right: r.right + 50,
         bottom: r.bottom + 80,
-      });
+      };
+    };
+    const covered = async (page: Page, child: ReturnType<Page['mainFrame']>): Promise<void> => {
+      const at = await fieldAt(child);
+      // the last steps of a scroll are within the slack: they are told apart by a pull
+      follows(await pushed(page), at, SLACK_PX);
+      follows(await pulled(page), at);
     };
 
     it('observes nothing from the first event to the last, and observes again after it', async () => {
@@ -584,7 +643,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       expect(await live(child)).toBe(before);
       expect(await asked(child)).toBe(0);
       await move(child); // and it is watching: a later rule move
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(SETTLE_MS);
       await covered(page, child);
       await page.close();
     });
@@ -617,6 +676,9 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         }
         await move(child);
         await page.waitForTimeout(within);
+        const now = await fieldAt(child);
+        expect((await pushed(page)).some((area) => covers(area, now))).toBe(true);
+        await page.waitForTimeout(NARROW_MS);
         await covered(page, child);
       }
       await page.close();
@@ -637,7 +699,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       // a runner that stalls past the hold legitimately re-arms: a few such samples, not the run
       expect(seen.filter((n) => n !== 0).length).toBeLessThan(seen.length / 4);
       expect((await count()) - before).toBeGreaterThan(20);
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(SETTLE_MS);
       await covered(page, child);
       expect(await live(child)).toBeGreaterThanOrEqual(2);
       expect(await asked(child)).toBe(0);
@@ -677,7 +739,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       await page.waitForTimeout(800);
       follows(await pushed(page), { top: 310, left: 60, right: 160, bottom: 340 });
       follows(await pulled(page), { top: 310, left: 60, right: 160, bottom: 340 });
-      expect((await secure(page)) - before).toBe(1);
+      // old and new place, then the new alone once two frames have run (#1021)
+      expect((await secure(page)) - before).toBe(2);
       expect(await page.evaluate('window.__bubbles')).toBe(0);
       await page.close();
     });
@@ -706,13 +769,15 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       const waited = (await page.evaluate(() => performance.now())) - sentAt;
       // past 500 ms the message is rightly sent again, so only a runner that stood still sees more than one
       if (waited < 400) expect(held).toBe(1);
-      follows(await pulled(page), { top: 210, left: 60, right: 160, bottom: 240 });
+      // where it now is, beside what was last known painted (#1021)
+      expect((await pulled(page)).some((area) => Math.abs(area.top - 210) < 1)).toBe(true);
       await page.evaluate('window.__noNativePull = false');
       await page.waitForTimeout(200);
       const answered = await secure(page);
       await page.evaluate(move); // back to where the last message was sent from, not to what native holds
       await page.waitForTimeout(600);
       expect(await secure(page)).toBeGreaterThan(answered);
+      await page.waitForTimeout(NARROW_MS);
       follows(await pushed(page), { top: 310, left: 60, right: 160, bottom: 340 });
       await page.close();
     });
@@ -791,7 +856,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await boot(page, `<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`);
     expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat');
     await page.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect(await pushed(page)).toEqual([expect.objectContaining({ top: 200 })]);
     await page.close();
   });
@@ -808,10 +873,11 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await run("s.sheet.insertRule('#g{animation:slide 0.7s infinite alternate linear}', 0)");
     const moved = async (top: number) => {
       await run(`s.sheet.insertRule('#f{top:${top}px}', s.sheet.cssRules.length)`);
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(SETTLE_MS);
       const areas = await pushed(page);
-      expect(areas).toHaveLength(2);
-      expect(areas.map((area) => area.top)).toContain(top);
+      // the still field alone on its new place; the sliding one (top 400) may be listed where it just was too (#1021)
+      expect(areas.filter((area) => area.top !== 400).map((area) => area.top)).toEqual([top]);
+      expect(areas.filter((area) => area.top === 400).length).toBeGreaterThan(0);
     };
     await moved(200); // inside the motion window the animation opened
     await page.waitForTimeout(5500); // past its cap: the sampler has stopped, the animation has not
@@ -866,7 +932,16 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     expect(
       await page.evaluate(() => (window as unknown as { __reads: number }).__reads),
     ).toBeGreaterThan(0);
-    expect(await pushed(page)).toHaveLength(7);
+    // the seven fields, each covered, and nothing else: a place a sub-pixel off may still be listed beside one (#1021)
+    const pushedAreas = await pushed(page);
+    const exact = await pulled(page);
+    expect(exact).toHaveLength(7);
+    for (const field of exact) {
+      expect(pushedAreas.some((area) => covers(area, field))).toBe(true);
+    }
+    for (const area of pushedAreas) {
+      expect(exact.some((field) => near(area, field, SLACK_PX))).toBe(true);
+    }
     expect(await idle()).toEqual({ posts: 0, reads: 0 });
     if (engine.name === 'Chromium') {
       // a pinch zoom: the visual viewport moves, the layout does not
@@ -888,6 +963,18 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
   const setTop = (page: Page, top: number) =>
     page.evaluate(`document.getElementById('s').sheet.cssRules[0].style.top = '${top}px'`);
   const tops = async (page: Page) => (await pushed(page)).map((area) => area.top);
+  /** The last post is on `top`, or no more than `slack` px above it, and a pull answers it exactly. */
+  const atTop = async (page: Page, top: number, slack = 0): Promise<void> => {
+    const posted = await tops(page);
+    // within the slack the old place may still be listed beside the new one (#1021)
+    if (slack === 0) {
+      expect(posted).toHaveLength(1);
+    }
+    expect(Math.min(...posted)).toBeGreaterThanOrEqual(top - slack);
+    expect(Math.max(...posted)).toBeLessThanOrEqual(top);
+    expect(posted).toContain(top);
+    expect((await pulled(page)).map((area) => area.top)).toEqual([top]);
+  };
 
   const WIDE = '<div style="width:900px;height:1px"></div>';
   it.skipIf(engine.name === 'Firefox').each([
@@ -924,8 +1011,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       }
       for (const top of [14, 200]) {
         await setTop(page, top);
-        await page.waitForTimeout(600);
-        expect(await tops(page)).toEqual([top]);
+        await page.waitForTimeout(SETTLE_MS);
+        await atTop(page, top, top === 14 ? SLACK_PX : 0);
       }
       await context.close();
     },
@@ -944,8 +1031,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.waitForTimeout(500);
     for (const top of [14, 200]) {
       await setTop(page, top);
-      await page.waitForTimeout(600);
-      expect(await tops(page)).toEqual([top]);
+      await page.waitForTimeout(SETTLE_MS);
+      await atTop(page, top, top === 14 ? SLACK_PX : 0);
     }
     await page.close();
   });
@@ -958,7 +1045,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       `<style>html,body{overflow:auto;margin:0}</style><body><style id="s">${BASE}</style>${FIELD}<div style="height:3000px"></div>`,
     );
     await setTop(page, 200);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect(await tops(page)).toEqual([200]);
     await page.close();
   });
@@ -972,7 +1059,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
     );
     await setTop(page, 60 + by);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect(await tops(page)).toEqual([260 + by]);
     await page.close();
   });
@@ -991,8 +1078,14 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:${from}px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
     );
     await setTop(page, from + by);
-    await page.waitForTimeout(600);
-    expect(await tops(page)).toEqual([200 + from + by]);
+    await page.waitForTimeout(SETTLE_MS);
+    const now = 200 + from + by;
+    const posted = await tops(page);
+    // a move within the slack may leave the old place listed beside the new one (#1021); what shows of the field starts at the box's top
+    // every case slides up, so an old place lies below the new one
+    expect(Math.min(...posted)).toBe(now);
+    expect(Math.max(...posted)).toBeLessThanOrEqual(now + (Math.abs(by) > SLACK_PX ? 0 : SLACK_PX));
+    expect((await pulled(page)).map((area) => area.top)).toEqual([now]);
     await page.close();
   });
 
@@ -1006,7 +1099,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.evaluate("document.getElementById('s').sheet.cssRules[1].style.height = '130px'");
     await page.waitForTimeout(600);
     await setTop(page, 70);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect(await tops(page)).toEqual([270]);
     await page.close();
   });
@@ -1019,7 +1112,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
     );
     await page.evaluate("document.getElementById('s').sheet.cssRules[0].style.left = '60px'");
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect((await pushed(page))[0]?.left).toBe(60);
     await page.close();
   });
@@ -1118,7 +1211,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     expect((await secureCount(page)) - before).toBeLessThanOrEqual(60);
     // and a move right after the scroll is still seen
     await setTop(page, 900);
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(SETTLE_MS);
     expect(await tops(page)).toEqual([900]); // document coordinates
     await page.close();
   });
@@ -1149,8 +1242,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         for (const by of [4, 100]) {
           top += by;
           await setTop(page, top);
-          await page.waitForTimeout(600);
-          expect(await tops(page)).toEqual([top]);
+          await page.waitForTimeout(SETTLE_MS);
+          await atTop(page, top, by === 4 ? SLACK_PX : 0);
         }
       }
       await context.close();
@@ -1167,11 +1260,20 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     );
     for (const top of [14, 200]) {
       await setTop(page, top);
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(SETTLE_MS);
       const rect = await page.evaluate(
         () => document.getElementById('f')?.getBoundingClientRect().top,
       );
-      expect(Math.abs(((await tops(page))[0] as number) - (rect as number))).toBeLessThan(1);
+      // the large move gives its old place back
+      if (top === 200) {
+        expect(await tops(page)).toHaveLength(1);
+      }
+      const above = (rect as number) - ((await tops(page))[0] as number);
+      expect(above).toBeGreaterThan(-1);
+      expect(above).toBeLessThan(top === 14 ? SLACK_PX + 1 : 1);
+      expect(
+        Math.abs(((await pulled(page))[0]?.top ?? Number.NaN) - (rect as number)),
+      ).toBeLessThan(1);
     }
     await page.close();
   });
@@ -1193,8 +1295,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.waitForTimeout(500);
     for (const top of [14, 200]) {
       await setTop(page, top);
-      await page.waitForTimeout(600);
-      expect(await tops(page)).toEqual([top]);
+      await page.waitForTimeout(SETTLE_MS);
+      await atTop(page, top, top === 14 ? SLACK_PX : 0);
     }
     await context.close();
   });

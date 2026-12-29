@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
+import { paintTrailFor } from './paint-trail';
 import { getShadowTracker } from './shadow-roots';
 
 // #1000: a frame runs its own copy of the script, and that copy is stopped while the document stays. A parent that can read the
@@ -28,7 +29,13 @@ const password = (into: Document, top: number) => {
 
 /** A top composer over one frame holding one password field, and (`script()`) a script of the frame's own. */
 const page = (
-  opts: { readable?: boolean; maskSilentFrames?: boolean; navigable?: boolean } = {},
+  opts: {
+    readable?: boolean;
+    maskSilentFrames?: boolean;
+    navigable?: boolean;
+    /** With the trail a top frame has (#1021). */
+    trail?: boolean;
+  } = {},
 ) => {
   const published: Area[][] = [];
   const parent = createObscuringComposer({
@@ -37,6 +44,7 @@ const page = (
     isTopFrame: true,
     ...(opts.maskSilentFrames ? { maskSilentFrames: true } : {}),
     onCompose: (areas) => void published.push(areas as never),
+    ...(opts.trail ? { paintTrail: paintTrailFor(window, document, 4096) } : {}),
   });
   made.push(parent);
   parent.start();
@@ -134,6 +142,27 @@ describe('a frame whose own script is stopped, the parent able to read it (#1000
     await settle();
     expect(fields()).toBe(2);
     expect(published.slice(from).flat().filter(isWhole)).toEqual([]);
+  });
+
+  // the script's last report may still be painted when the parent's own reading of the frame says otherwise (#1021)
+  it('keeps what the stopped script had reported covered beside what the parent reads', async () => {
+    // no frame runs: what is given up stays given
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+    const { inner, script, published, last } = page({ trail: true });
+    const { own } = script();
+    await settle();
+    const reported = last().find((a) => a.type === 'text' && !isWhole(a)) as Area;
+    const field = inner.querySelector('input') as HTMLInputElement;
+    const from = published.length;
+    field.getBoundingClientRect = () =>
+      ({ top: 100, left: 20, bottom: 130, right: 120, width: 100, height: 30 }) as DOMRect;
+    own.stop();
+    await settle();
+    expect(published.length).toBeGreaterThan(from);
+    for (const areas of published.slice(from)) {
+      expect(areas.some((a) => a.top <= reported.top && a.bottom >= reported.bottom)).toBe(true);
+    }
+    expect(last().some((a) => a.top === reported.top + 90)).toBe(true);
   });
 
   it('CONTROL: the farewell lost, any change in the parent still finds it (the harness reads the frame)', async () => {

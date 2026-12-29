@@ -301,13 +301,16 @@ describe.each(
           )
           .toContainEqual(expect.objectContaining({ top, left: FIELD.left }));
       await pushed(FIELD.top);
+      // a narrower set is told 500 ms after two frames, unless a pull has carried it first: pull only after that (#1021)
+      await page.waitForTimeout(1200);
       await expect.poll(pulled, { timeout: 15_000 }).toContain('"left":60'); // (and answers the signal that is out)
       await child.evaluate(() => {
         (document.getElementById('pw') as HTMLElement).style.top = '20px';
       });
       await pushed(FIELD.top + 10);
+      await page.waitForTimeout(1200);
       await expect.poll(pulled, { timeout: 15_000 }).toContain('"top":100');
-      await page.waitForTimeout(500); // let a trailing message arrive
+      await page.waitForTimeout(1200); // let a trailing message arrive: a narrower set is told 500 ms after two frames (#1021)
       const read = async (realm: Page | typeof child, name: string): Promise<unknown[]> =>
         JSON.parse(
           await realm.evaluate(

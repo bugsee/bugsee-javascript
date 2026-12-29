@@ -38,6 +38,7 @@ import {
   type SecureDocument,
   type SecureWindow,
 } from './obscuring-source';
+import type { PaintTrail } from './paint-trail';
 import type { SecureArea } from './protocol';
 import type { SecureSignal } from './secure-signal';
 import { createSecureWatch } from './secure-watch';
@@ -251,6 +252,8 @@ export function createObscuringComposer(opts: {
   takeover?: boolean;
   /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
   signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
+  /** Top frame: keeps what may still be painted in the answers (#1021). Passed in, so the frame scripts carry none of it. */
+  paintTrail?: (changed: () => void) => PaintTrail;
   /** Where a collection/compose failure is reported. */
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
@@ -1306,6 +1309,18 @@ export function createObscuringComposer(opts: {
     return frameWatch.sync(seenFrames);
   };
 
+  // Only the top frame answers native, so what may still be painted elsewhere is kept here alone: child frames' areas and the
+  // frame elements' places are part of its set (#1021).
+  // a composer never started (a failed probe) says nothing on the wire, whatever the host pulls
+  let started = false;
+  const trail = isTopFrame
+    ? opts.paintTrail?.(() => {
+        if (started) {
+          emit();
+        }
+      })
+    : undefined;
+
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
   /** A takeover reader publishes nothing until `start()` has attached and marked everything: a push made part way would leave bare
    *  what the areas it replaces covered. */
@@ -1349,7 +1364,8 @@ export function createObscuringComposer(opts: {
       if (isTopFrame) {
         const wait = repeat ? repeatsEmpty(composed) : 0; // looked at again: the fresh read may have found something
         if (!(wait !== 0 && holdRepeat(wait))) {
-          const out = bound(documentAbsolute(composed));
+          const set = bound(documentAbsolute(composed));
+          const out = trail?.cover(set) ?? set;
           onCompose?.(out);
           cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
@@ -1442,6 +1458,17 @@ export function createObscuringComposer(opts: {
     }
   };
 
+  /** The whole frame, after a failed read. It goes through the trail like any answer: what it is remembered as is what the host got, and
+   *  what the next good set gives up of it may be on screen (#1021). */
+  const failedSet = (): SecureArea[] => {
+    const out = [failClosedArea()];
+    try {
+      return trail?.cover(out) ?? out;
+    } catch (error) {
+      onError?.(error);
+      return out;
+    }
+  };
   /** Push the whole-frame rect, so a failure obscures MORE rather than leaving native's list stale. */
   const failClosed = (): void => {
     emptySentAt = undefined;
@@ -1450,7 +1477,7 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        onCompose?.([failClosedArea()]);
+        onCompose?.(failedSet());
         signal?.clear(); // a failure never stands for the changes after it
       } else {
         (window && windowParent(window))?.postMessage(
@@ -2014,7 +2041,8 @@ export function createObscuringComposer(opts: {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
         syncAttachments();
         const composed = compose();
-        const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        const set = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        const out = trail?.cover(set) ?? set;
         composeBroken = false; // the whole pull worked: the next failure is a new episode
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
@@ -2029,7 +2057,7 @@ export function createObscuringComposer(opts: {
       } catch (error) {
         emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again
         reportCompose(error);
-        const out = [failClosedArea()];
+        const out = failedSet();
         pulledFocus(out);
         return out;
       }
@@ -2056,6 +2084,7 @@ export function createObscuringComposer(opts: {
       signal?.clear();
     },
     start(): void {
+      started = true;
       marking = opts.takeover === true;
       emptySentAt = undefined;
       framesDirty = true; // what a frame holds is unknown until the next lookup
@@ -2288,6 +2317,7 @@ export function createObscuringComposer(opts: {
       // (asked of the script's own state: where the page froze the document it has no stamp)
       const spoke = !stopped && opts.selfWindow === undefined && postSeq > 0 && !farewell; // only a sub-frame posts
       stopped = true;
+      trail?.stop();
       endHold?.();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
       tracked = [];

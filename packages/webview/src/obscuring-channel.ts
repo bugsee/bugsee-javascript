@@ -4,6 +4,7 @@ import {
   type ComposerDocument,
   type ComposerWindow,
   createObscuringComposer,
+  MAX_COMPOSED_AREAS,
 } from './obscuring-composer';
 import {
   collectSecureAreas,
@@ -12,6 +13,7 @@ import {
   type ResizeObserverCtor,
 } from './obscuring-source';
 import { ownOptions } from './own-options';
+import { paintTrailFor } from './paint-trail';
 import { encode, type SecureArea, secureMessage } from './protocol';
 import { createSecureSignal } from './secure-signal';
 import type { ShadowTracker } from './shadow-roots';
@@ -150,6 +152,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
       isTopFrame: true,
       ...(options.maskSilentFrames === true ? { maskSilentFrames: true } : {}),
       onCompose: post,
+      paintTrail: paintTrailFor(options.window, options.document, MAX_COMPOSED_AREAS),
       ...(signal !== undefined ? { signal } : {}),
       ...(options.mutationObserver !== undefined
         ? { mutationObserver: options.mutationObserver }

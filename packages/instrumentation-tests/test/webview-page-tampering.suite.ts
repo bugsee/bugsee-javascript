@@ -328,7 +328,8 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
       field.style.cssText = 'display:block;margin:10px;width:200px;height:30px';
       document.querySelector('#host')?.before(field);
     });
-    await page.waitForTimeout(400);
+    // past the 500 ms after which the places the new field pushed the others from are given back (#1021)
+    await page.waitForTimeout(1200);
     // what the change posted by itself, with no focus or pull
     const posted = await page.evaluate(() =>
       (window as unknown as { __posts: string[] }).__posts
@@ -338,10 +339,25 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
     );
     expect(posted.length).toBeGreaterThan(0);
     expect(posted.flat().filter((a) => a.right > 10_000)).toEqual([]);
-    expect(posted.at(-1)).toHaveLength(before.length + 1);
     expect(errors).toEqual([]);
-    const after = rounded(await pushed(page));
+    const after = rounded(await pulled(page));
     expect(after).toHaveLength(before.length + 1);
+    // the last post has each of them; a place left within 8 px of one may still be listed beside them (#1021)
+    const last = rounded(posted.at(-1) as Area[]);
+    expect(last).toEqual(expect.arrayContaining(after));
+    for (const area of last) {
+      expect(
+        // nowhere more than 8 px past a field
+        after.some(
+          (now) =>
+            area.top >= now.top - 8 &&
+            area.left >= now.left - 8 &&
+            area.bottom <= now.bottom + 8 &&
+            area.right <= now.right + 8,
+        ),
+        JSON.stringify({ area, after }),
+      ).toBe(true);
+    }
     expect(after.filter((a) => a.right > 10_000)).toEqual(before.filter((a) => a.right > 10_000));
     await page.close();
   });
@@ -462,6 +478,12 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
       "Object.defineProperty(MutationRecord.prototype, 'addedNodes', window.__added); document.body.appendChild(document.createElement('p'));",
     );
     await page.waitForTimeout(300);
+    // the next good collection is posted, the five fields in it and, until two frames have run, the whole-frame area with them (#1021)
+    const good = (await secure()).slice(posted + during.length)[0] as Area[];
+    expect(good.filter((area) => area.right < 10_000)).toHaveLength(5);
+    expect(good.some((area) => area.right > 10_000 && area.bottom > 10_000)).toBe(true);
+    // then the five alone, told 500 ms later
+    await page.waitForTimeout(900);
     expect((await secure()).at(-1)).toHaveLength(5);
     await page.close();
   });
