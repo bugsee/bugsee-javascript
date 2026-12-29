@@ -13,7 +13,7 @@
 #
 # Kept in lockstep with .github/workflows/ci.yml, and CHECKED: packages/instrumentation-tests/test/ci-local-drift.test.ts (part of
 # the gate) compares the steps below, in order and with their environment, with the run steps of the workflow's `check` jobs
-# (`lint`, `typecheck`, `coverage`, `harness-unit`; NOT the Node 24 lane `unit-node24`, which needs a second Node: run
+# (`lint`, `typecheck`, `tsc`, `coverage`, `harness-unit`; NOT the Node 24 lane `unit-node24`, which needs a second Node: run
 # `pnpm exec turbo run test --concurrency=2` under Node 24 to reproduce it: the lane bounds turbo at 2 packages, #814) and its install with .github/actions/setup; and the e2e part's commands and
 # browsers with the `e2e-suite` shards. A step added there fails until it is added here.
 # The workflow runs each gate as several PARALLEL jobs (two aggregator jobs carry the required check names); this
@@ -23,6 +23,8 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
+# CI names a shard per job; one left in the environment would run that shard alone and report the whole gate as passed.
+unset E2E_SHARD
 
 RUN_E2E=0
 FORCE=""
@@ -90,11 +92,12 @@ step "Publishable packages" pnpm check:publishable
 step "Runtime @bugsee imports are declared dependencies" pnpm check:runtime-deps
 # job `typecheck`
 step "Build (turbo)" pnpm exec turbo run build $FORCE
-step "Typecheck (tsc)" pnpm typecheck
 step "Strict consumer types" pnpm check:consumer-types
 step "Dist survives source-map-comment stripping" bash -c 'pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps'
 step "Published builds share one core" bash -c 'pnpm check:dist-inlining && pnpm --filter @bugsee/instrumentation-tests test:dist'
 step "Collect package size metrics" node scripts/pr-metrics/cli.mjs collect size --out metrics/size.json
+# job `tsc`
+step "Typecheck (tsc)" pnpm typecheck
 # job `coverage` (every shard)
 step "Test + per-package coverage gate (vitest)" pnpm exec turbo run test:coverage $FORCE
 step "Collect coverage metrics" node scripts/pr-metrics/cli.mjs collect coverage --out metrics/coverage.json

@@ -13,7 +13,7 @@
 // what would have happened without it.
 import { describeThrown, isErrorLike, stackOf } from '@bugsee/core';
 
-import { ObjectHasOwn } from '@bugsee/util';
+import { NumberParseInt, ObjectHasOwn } from '@bugsee/util';
 
 /**
  * The process listeners Bugsee itself installed.
@@ -35,6 +35,12 @@ export type ListenerSource = object;
 export function markOwnHandler<T extends (...args: never[]) => unknown>(handler: T): T {
   OWN_HANDLERS.add(handler);
   return handler;
+}
+
+/** Take every listener for `event` off: for a thread that is about to die of it, where none of them would have run. */
+export function removeListeners(proc: ListenerSource, event: string): void {
+  const api = proc as Partial<ListenerApi>;
+  for (const listener of api.listeners?.(event) ?? []) api.off?.(event, listener as Listener);
 }
 
 /** `node:domain` adds this one of its own whenever anyone listens for `uncaughtException` (so, for Bugsee's listener too). */
@@ -279,7 +285,7 @@ export interface RejectionRuntime {
   execArgv?: readonly string[];
   env?: Record<string, string | undefined>;
   versions?: Record<string, string | undefined>;
-  /** Electron's process kind: `browser` is the main process. */
+  /** Electron's process kind: `browser` is the main process, `utility` a utility process. */
   type?: string;
 }
 
@@ -291,11 +297,21 @@ const isElectronMain = (source: RejectionRuntime): boolean =>
  * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
  * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`); the command line wins. Bun reads only its
  * argv. Either takes `=value` or the value as the next argument, and Node also takes underscores in the name (Bun does not).
+ *
+ * An Electron utility process never reads its argv for it. Since Electron 37 it sets `warn-with-error-code` itself, natively,
+ * after Node has read its flags (electron/electron c0e180758b, `shell/services/node/node_service.cc`). Nothing in JavaScript shows
+ * that, so it goes by the version, and a future Electron could change it. A version that cannot be read counts as a new one: better
+ * not to end a process we are not sure about. Before 37 it applies NODE_OPTIONS as left in its environment: Electron removes from
+ * it what it will not apply (a packaged app; on macOS before 34.4 and 35.1 every utility process), so reading it needs no rule of
+ * its own (measured on macOS 30.5.1 to 36.9.5 and Linux 33.4.11 and 35.0.3).
  */
 function rejectionFlag(source: RejectionRuntime): string | undefined {
+  const utility = source.type === 'utility';
+  const major = NumberParseInt((utility && source.versions?.electron) || '', 10);
+  if (utility && !(major < 37)) return 'warn-with-error-code';
   const bun = source.versions?.bun !== undefined;
   const fromEnv = bun ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
-  const flags = [...fromEnv, ...(source.execArgv ?? [])];
+  const flags = [...fromEnv, ...(utility ? [] : (source.execArgv ?? []))];
   const name = bun ? /^--unhandled-rejections(?:=(.*))?$/ : /^--unhandled[-_]rejections(?:=(.*))?$/;
   // The LAST occurrence wins, matching Node's own precedence for a repeated flag.
   let mode: string | undefined;
@@ -315,7 +331,7 @@ function rejectionFlag(source: RejectionRuntime): string | undefined {
  * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
  * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
  * would have kept running — the exact inversion of the bug `preserve` exists to prevent. An Electron main process
- * keeps running by default.
+ * keeps running by default, and so does a utility process since Electron 37.
  */
 export function nodeTerminatesOnRejection(source: RejectionRuntime): boolean {
   if (isElectronMain(source)) {

@@ -8,7 +8,8 @@ import { launchMain } from '../../../electron/src/main';
 // biome-ignore lint/suspicious/noExplicitAny: the Electron module is injected by the runtime, untyped here.
 declare const require: (id: string) => any;
 const electron = require('electron');
-const { app, BrowserWindow, ipcMain, crashReporter, powerMonitor, screen, session } = electron;
+const { app, BrowserWindow, ipcMain, crashReporter, dialog, powerMonitor, screen, session } =
+  electron;
 
 const dir = process.env.BUGSEE_SMOKE_DIR as string;
 const puts: Uint8Array[] = [];
@@ -100,6 +101,14 @@ app.whenReady().then(async () => {
     await sleep(1000); // settle: a stray second upload would arrive after the first
     out.bundles = puts.length;
     out.errors = errors;
+    // Electron's own error dialog, which the SDK's listeners would silence: recorded instead of shown.
+    const dialogs: string[] = [];
+    dialog.showErrorBox = (title: string) => dialogs.push(title);
+    setTimeout(() => {
+      throw new Error('electron smoke uncaught');
+    }, 0);
+    await sleep(1000);
+    out.dialogs = dialogs;
     // Informational only (not asserted): which permission Electron routes getDisplayMedia through.
     try {
       out.displayMedia = await within(

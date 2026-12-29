@@ -19,7 +19,7 @@ import {
   electronProcessTrackerFor,
 } from '@bugsee/trackers/electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { launchMain } from './launch-main';
+import { type LaunchMainOptions, launchMain } from './launch-main';
 import type { IpcMainEventLike, IpcMainListener } from './main-receiver';
 import { encodePixelVideo } from './pixel-video-controller';
 import {
@@ -2360,5 +2360,117 @@ describe('launchMain — a gone renderer is forgotten by the control channel', (
     gone?.({}, undefined, { reason: 'killed' });
     void client.flush();
     expect(r.sent).toHaveLength(1);
+  });
+});
+
+describe('launchMain — Electron’s error dialog (#1014)', () => {
+  /** An Electron main process with the built-in listener, and a node launch that adds a listener of the SDK's own. */
+  function setUp(overrides: { type?: string; catches?: boolean; electrons?: boolean } = {}) {
+    const proc = Object.assign(new EventEmitter(), { type: overrides.type ?? 'browser' });
+    const shown: unknown[] = [];
+    const electrons = (error: unknown): void => {
+      if (proc.listenerCount('uncaughtException') > 1) return;
+      shown.push(error);
+    };
+    electrons.toString = () =>
+      "function(e){process.listenerCount('uncaughtException')>1||t.showErrorBox('A JavaScript error occurred in the main process')}";
+    Object.defineProperty(electrons, 'name', { value: '' });
+    if (overrides.electrons !== false) proc.on('uncaughtException', electrons);
+    const fake = fakeLaunch();
+    const sdks = () => {};
+    const launch = vi.fn((token: string, options: BugseeLaunchOptions) => {
+      if (overrides.catches !== false) proc.on('uncaughtException', sdks);
+      return (fake.launch as unknown as (t: string, o: BugseeLaunchOptions) => unknown)(
+        token,
+        options,
+      );
+    });
+    const start = (options: Partial<LaunchMainOptions> = {}) =>
+      launchMain('tok', {
+        ipcMain: fakeIpcMain().ipcMain,
+        launch: launch as never,
+        process: proc as never,
+        carrier: {},
+        ...options,
+      });
+    return { proc, shown, fake, start };
+  }
+
+  it('shows it for an exception, at once', () => {
+    const { proc, shown, start } = setUp();
+    start();
+    const error = new Error('boom');
+    proc.emit('uncaughtException', error);
+    expect(shown).toEqual([error]);
+  });
+
+  /** How many listeners `launchMain` itself added: Electron's and node's are the other two. */
+  const added = (proc: EventEmitter) => proc.listenerCount('removeListener');
+
+  it.each<[string, { type?: string; catches?: boolean; electrons?: boolean }]>([
+    ['a utility process', { type: 'utility' }],
+    ['a renderer', { type: 'renderer' }],
+    ['a launch that catches nothing', { catches: false }],
+    ['a process without Electron’s listener', { electrons: false }],
+  ])('watches nothing in %s', (_label, overrides) => {
+    const { proc, start } = setUp(overrides);
+    start();
+    expect(added(proc)).toBe(0);
+  });
+
+  it('reports a process that will not let the listener go, and still stops', async () => {
+    const { proc, start, fake } = setUp();
+    const onError = vi.fn();
+    const client = start({ onError });
+    const failure = new Error('no');
+    proc.off = () => {
+      throw failure;
+    };
+    await client.stop();
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(fake.stop).toHaveBeenCalled();
+  });
+
+  it('takes its listeners off when the client stops', async () => {
+    const { proc, start } = setUp();
+    const client = start();
+    expect(added(proc)).toBe(1);
+    expect(proc.listenerCount('uncaughtException')).toBe(3); // Electron's, node's and ours
+    await client.stop();
+    expect(added(proc)).toBe(0);
+    expect(proc.listenerCount('uncaughtException')).toBe(2);
+  });
+
+  it('keeps the dialog’s time out of hang detection, over the application’s own watchdog', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      const { proc, start, fake } = setUp();
+      const onHang = vi.fn();
+      const made = { start: () => {}, stop: () => {} };
+      let given: ((level: 'fair', durationMs: number, startedAt: number) => void) | undefined;
+      start({
+        hangWatchdogFactory: (deps) => {
+          given = deps.onHang;
+          return made;
+        },
+      });
+      const factory = fake.received?.options.hangWatchdogFactory;
+      expect(factory?.({ thresholds: { fairMs: 1, mediumMs: 2, severeMs: 3 }, onHang })).toBe(made);
+      proc.emit('uncaughtException', new Error('boom'));
+      for (let i = 0; i < 40; i++) await null;
+      given?.('fair', 3_000, 7_900); // measured while the dialog was open
+      expect(onHang).not.toHaveBeenCalled();
+      given?.('fair', 3_000, 21_000);
+      expect(onHang).toHaveBeenCalledExactlyOnceWith('fair', 3_000, 21_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the watchdog alone where there is no dialog to show', () => {
+    const { start, fake } = setUp({ electrons: false });
+    start();
+    expect(fake.received?.options.hangWatchdogFactory).toBeUndefined();
   });
 });
