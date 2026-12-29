@@ -95,3 +95,9 @@ updates:
       # incompatible `@opentelemetry/api` ranges). A major bump of the 2.x dev copies would drop that coverage.
       - dependency-name: '@opentelemetry/sdk-trace'
         update-types: ['version-update:semver-major']
+      # jsdom 31 needs Node ^24.15 on the 24 line, above the repo's own floor (`engines`: ^24.11.0).
+      - dependency-name: 'jsdom'
+        update-types: ['version-update:semver-major']
+      # fast-check 5: a `property` given an async predicate risks passing without checking anything; migrate by hand.
+      - dependency-name: 'fast-check'
+        update-types: ['version-update:semver-major']
