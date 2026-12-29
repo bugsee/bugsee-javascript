@@ -66,7 +66,7 @@ try {
 const env: NodeJS.ProcessEnv = { ...process.env, BUGSEE_SMOKE_DIR: dir };
 delete env.ELECTRON_RUN_AS_NODE; // would make the binary a plain Node and skip the app entirely
 // `--no-sandbox` turns off Chromium's OS-level renderer sandbox, which a CI container cannot set up (no SUID
-// helper). So on Linux this lane covers the sandboxed-PRELOAD environment (`sandbox: true`: no Node polyfills,
+// helper). So on Linux this lane covers the sandboxed-PRELOAD environment (`sandbox: true`: no Node polyfills from Electron 45,
 // built-ins-only `require`, `process.sandboxed`), NOT the OS-sandboxed renderer path; only a run without the
 // flag (e.g. the macOS measurement in the README) exercises that.
 const args = process.platform === 'linux' ? ['--no-sandbox', dir] : [dir];
