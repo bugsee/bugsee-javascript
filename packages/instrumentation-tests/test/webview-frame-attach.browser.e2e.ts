@@ -355,8 +355,10 @@ describe.each(ENGINES)('WebView child frames with no injected script - real $nam
       }
       const want = placed(100, 100);
       for (const f of seen) {
-        expect(f).toEqual([expect.objectContaining(want)]); // the new document's field, masked at every observation
+        expect(f).toContainEqual(expect.objectContaining(want)); // the new document's field, masked at every observation
       }
+      // the first pull may still carry the old document's place, which was the last painted as far as the script knew (#1021)
+      expect(seen.at(-1)).toEqual([expect.objectContaining(want)]);
     } finally {
       await page.close();
     }

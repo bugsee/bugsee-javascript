@@ -153,7 +153,8 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
         await open(csp, how, body);
         try {
           await page.waitForTimeout(300);
-          expect(await snapshot()).toEqual([FIELD]);
+          // a first pull after a change may still carry what was masked before it, for two frames (#1021)
+          await expect.poll(snapshot, { timeout: 1000 }).toEqual([FIELD]);
           await poke();
           await neverWholeView();
         } finally {
@@ -170,7 +171,8 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
       await open(undefined, 'late', BODY, script);
       try {
         await page.waitForTimeout(300);
-        expect(await snapshot()).toEqual([FIELD]);
+        // a first pull after a change may still carry what was masked before it, for two frames (#1021)
+        await expect.poll(snapshot, { timeout: 1000 }).toEqual([FIELD]);
         await poke();
         await neverWholeView();
       } finally {
@@ -229,7 +231,8 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
       await page.evaluate(`${TAMPERED['a dispatchEvent that swallows']} undefined`);
       await page.evaluate(launch());
       await page.waitForTimeout(300);
-      expect(await snapshot()).toEqual([FIELD]);
+      // a first pull after a change may still carry what was masked before it, for two frames (#1021)
+      await expect.poll(snapshot, { timeout: 1000 }).toEqual([FIELD]);
       await neverWholeView();
     } finally {
       await page.close();

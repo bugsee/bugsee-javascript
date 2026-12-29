@@ -186,7 +186,11 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
             } else {
               // readable: the parent attaches and masks its field, not the whole frame
               await expect.poll(() => snapshot(page), { timeout: 15_000 }).toEqual([BY_FIELD]);
-              expect(await lastPush(page)).toEqual([BY_FIELD]);
+              // the last push has the field, not the whole frame; the place the old field left may be listed in it, where a
+              // pull and no later message gave it back (#1021)
+              const pushed = await lastPush(page);
+              expect(pushed).toContainEqual(BY_FIELD);
+              expect(pushed).not.toContainEqual(expect.objectContaining(WHOLE));
             }
           } finally {
             await page.close();
