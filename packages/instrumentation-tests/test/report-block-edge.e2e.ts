@@ -2,8 +2,13 @@
 // `report-block.e2e.ts` (#738, Node/Bun): the longest wait of a request that arrives WHILE the report is being built, paced
 // versus an in-test baseline (the SDK handed a scheduler without `yield`: no pacing, as before #749, though also without the deferred-timers wrapper of the default), the paced figure is the best of a few runs, the unpaced baseline their median.
 //
-// workerd's own clock does not advance during pure CPU work, so the block is measured from outside, as the latency of `/state`
-// requests polled while the report builds. Two workers are run: `@bugsee/cloudflare` (nodejs_compat: `setImmediate` exists) and
+// A deployed Worker's clock does not advance during pure CPU work, so the block is measured from outside, as the latency of
+// `/state` requests polled while the report builds. The fixture starts the report only after its response is out: started at once,
+// most of it ran before the polling did, and what was timed was the upload (#1033).
+// The mock collector runs in this process and holds it while it validates the upload (measured 100-120 ms), which a poll in flight
+// then includes. That is under both limits (300 ms, and half an unpaced block of 600-900 ms), and the paced figure is a best of 3.
+//
+// Two workers are run: `@bugsee/cloudflare` (nodejs_compat: `setImmediate` exists) and
 // the plain `@bugsee/vercel-edge` on a workerd with NO compatibility flags (no `setImmediate`: the 0 ms timer turn; a MessageChannel
 // message was measured NOT to let another request in), and both must still deliver the whole report from `waitUntil` (a yield that
 // never came back would leave `/state` at `running`).
@@ -135,7 +140,7 @@ describe.each(
       return;
     }
     const detail = `${target.name}: paced ${JSON.stringify(paced)} unpaced ${JSON.stringify(unpaced)}`;
-    console.info(`[#749] ${detail}`);
+    process.stdout.write(`[#749] ${detail}\n`); // the figures, on a passing run too (console output is not shown then)
     expect(best(paced), detail).toBeLessThan(ABSOLUTE_CAP_MS);
     expect(best(paced), detail).toBeLessThan(median(unpaced) * MAX_RATIO);
     // Pacing changes WHEN the work runs, never what is reported.

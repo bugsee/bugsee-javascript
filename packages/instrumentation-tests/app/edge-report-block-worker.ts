@@ -2,7 +2,7 @@
 // Fixture Worker (#749): a report assembled inside `ctx.waitUntil` on REAL workerd. `GET /start?lines=N&yield=off` captures N console
 // lines, answers at once, and builds + uploads a handled-error report in the background (what an edge handler does with
 // `ctx.waitUntil(client.flush())`); `GET /state` says whether that upload finished, and is what the harness times to see
-// how long the isolate was held (workerd's own clock does not advance during pure CPU work, so the block is measured from outside).
+// how long the isolate was held (a deployed Worker's clock does not advance during pure CPU work, so the block is measured from outside).
 // `flow=adapter` reports the way the edge adapters do (fire-and-forget, then a flush with a deadline). `yield=off` hands the SDK a scheduler with NO `yield` (the behaviour before #749: the whole assembly in one task).
 
 export interface Ctx {
@@ -49,6 +49,9 @@ export function reportBlockWorker(launch: Launch) {
       ctx.waitUntil(
         (async () => {
           try {
+            // The response must be out before the report starts: the report runs up to its first I/O in one go (without pacing,
+            // all of it), and the harness can only time what happens after it has the response (#1033).
+            await new Promise((resolve) => setTimeout(resolve, 100));
             if (adapterFlow) {
               // What `runInEdgeContext` does for a throwing handler: the report is fire-and-forget and the invocation's `finally`
               // flushes at once with the deferred DEADLINE, so the assembly runs while a bounded flush is pending.
