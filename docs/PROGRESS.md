@@ -8,11 +8,19 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-28 — the WebView switch release is commit `486a48545`
 
-Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025, #1043, #1047, #1049, #1050, #1051, #1053, #1054, #1056, #1058, #1059 and #1063. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023, #1024, #1025, #1043, #1047, #1049, #1050, #1051, #1053, #1054, #1056, #1058, #1059, #1063, #1064 and #1065. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
 
 ## 2026-12-29 — where the WebView switch stands
 
-The goal is page speed close to today's mobile scripts. In work: #1065 (masking fix for #1061), #1064 (tests), a single search of the page, and writing resource rows in portions. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
+The goal is page speed close to today's mobile scripts. In work: a single search of the page, and writing resource rows in portions. #1062 was dropped because the reviews kept finding deviations. Candidate 4 (the entry above) has none of the changes listed as merged after it.
+
+## 2026-12-29 — webview: a field briefly moved during two pulls is covered again (#1061, PR #1065)
+
+Two native pulls more than two frames apart, while a field was briefly somewhere else, left native holding only that place, and the change gate then read "unchanged". A pull now tells the gate what it read; where native may hold another set, the gate forgets its value and runs one check, at most 5 in a row. It can add a post and never removes one. Past that limit a quick return, or a field the watch does not follow, can still be left, as before. Sub-frame raw budget 116 to 117 KiB.
+
+## 2026-12-29 — webview: the latch's batch entry closed, its tests kept (#1001, #1062, #1064)
+
+#1062 was closed without merging: it saved about 65 ms while a very large page is parsed, next to nothing elsewhere, and its check compared DOM members by value, so it could not see an accessor and could not guarantee the same masking as main. #1064 (tests only) keeps six tests of the replacement latch's books and runs the page-tampering suite against minified zone.js too.
 
 ## 2026-12-29 — webview: less start-up and page-load work (#1001, #1044, #923)
 
