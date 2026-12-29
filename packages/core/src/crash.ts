@@ -529,8 +529,8 @@ let deferred = 0;
 const MAX_DEFERRED_PROBES = 32;
 
 /**
- * For a bundle that never builds a crash (the WebView sub-frame script, #922): from now on a probe is only put by, in the shape every copy
- * of core reads, and taken when a copy first reads it (another SDK in the same realm, resolving at its report).
+ * For the injected WebView scripts, where a probe at document start is page-load time (#922): from now on a probe is only put by, in the
+ * shape every copy of core reads, and taken when a copy first reads it (this script or another SDK in the same realm, building a crash).
  * @internal
  */
 export function deferSdkProbes(on = true): void {

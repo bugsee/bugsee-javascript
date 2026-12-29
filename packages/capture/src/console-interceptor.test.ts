@@ -1,6 +1,7 @@
 import {
   buildCrashJson,
   type CrashJson,
+  deferSdkProbes,
   type LogEvent,
   parseV8Stack,
   SCRUB_INPUT_LIMIT,
@@ -1481,6 +1482,24 @@ describe('createConsoleInterceptor — a page library that wrapped over ours (#7
       ic.onAny(() => undefined)();
     } finally {
       (globalThis as unknown as { console: unknown }).console = real;
+    }
+  });
+});
+
+describe('console: a wrapper probe taken later (#922)', () => {
+  afterEach(() => deferSdkProbes(false));
+
+  it("emits nothing when whoever builds a crash takes it: the phantom call is not the application's", () => {
+    const interceptor = createConsoleInterceptor();
+    const events: unknown[] = [];
+    deferSdkProbes();
+    const off = interceptor.on('log', (e) => events.push(e));
+    try {
+      deferSdkProbes(false);
+      buildCrashJson(new Error('x'));
+      expect(events).toEqual([]);
+    } finally {
+      off();
     }
   });
 });

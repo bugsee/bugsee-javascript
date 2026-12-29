@@ -296,9 +296,11 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
     }
     // The wrapper's call of the original is the top frame of what that method throws for the application (node's `util.inspect`
     // refusing a hostile argument): the SDK's, never the grouping location. Probed silently (no listener hears it) over a thrower.
-    this.silently(() =>
-      markSdkWrapper((thrower) =>
-        this.#wrap(con, thrower as unknown as ConsoleMethod, 'info', false)(),
+    const quiet = (run: () => void): void => this.silently(run); // for a probe taken later, too (#922)
+    quiet(() =>
+      markSdkWrapper(
+        (thrower) => this.#wrap(con, thrower as unknown as ConsoleMethod, 'info', false)(),
+        quiet,
       ),
     );
   }

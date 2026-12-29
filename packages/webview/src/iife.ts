@@ -8,7 +8,13 @@
 // `sdkVersion` default) so the global's version can never drift from what the SDK actually reports.
 export { launch, SDK_VERSION as VERSION } from './launch';
 
+import { deferSdkProbes } from '@bugsee/core';
 import { getShadowTracker } from './shadow-roots';
+
+// No wrapper stack probe at document start (as the frame scripts, #922): each is put by and taken by the first crash built, which
+// marks the same frames. Lost only if the page has broken `Error` by then (`Error.stackTraceLimit` lowered, `Error` or
+// `prepareStackTrace` replaced): that wrapper's frames then count as the application's.
+deferSdkProbes();
 
 // Document start: wrap `attachShadow` NOW, as the bundle is evaluated, not when native later calls `launch()`. A closed
 // shadow root is reachable only from the `attachShadow` call that made it, so every root a page builds between

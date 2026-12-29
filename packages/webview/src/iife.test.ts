@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as iife from './iife';
 import { launch } from './launch';
 
@@ -9,6 +9,21 @@ import { launch } from './launch';
 describe('iife entry (the BugseeWebView global surface)', () => {
   it('re-exports the real launch function', () => {
     expect(iife.launch).toBe(launch);
+  });
+
+  it('takes no wrapper stack probe as it is evaluated: a probe waits for the first crash it builds', async () => {
+    vi.resetModules();
+    await import('./iife');
+    const core = await import('@bugsee/core');
+    const invoke = vi.fn();
+    try {
+      core.markSdkWrapper(invoke);
+      expect(invoke).not.toHaveBeenCalled();
+      core.buildCrashJson(new Error('x'));
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      core.deferSdkProbes(false);
+    }
   });
 
   it('exposes a version string', () => {
