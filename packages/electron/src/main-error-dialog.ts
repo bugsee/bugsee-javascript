@@ -105,6 +105,8 @@ export interface DialogTime {
   opens(): void;
   /** Whether a stall that began at `startedAt` and was measured at `measuredAt` (both `Date.now()`) is a dialog's. */
   covers(startedAt: number, measuredAt: number): boolean;
+  /** Call `then` once a dialog has closed. One listener, the latest. */
+  onClose(then: () => void): void;
 }
 
 /**
@@ -113,36 +115,55 @@ export interface DialogTime {
  */
 export function createDialogTime(): DialogTime {
   const spans: { from: number; to: number }[] = [];
+  let closed: (() => void) | undefined;
   return {
     opens(): void {
       const span = { from: Date.now(), to: Number.POSITIVE_INFINITY };
       spans.push(span);
       setTimeout(() => {
         span.to = Date.now();
+        closed?.();
       }, 0);
     },
     covers: (startedAt, measuredAt) =>
       spans.some((span) => measuredAt > span.from && startedAt < span.to),
+    onClose(then): void {
+      closed = then;
+    },
   };
 }
 
 /**
  * The `hangWatchdogFactory` that does not report the dialog as a hang. The watchdog runs on: the dialog is the only thing left
- * out, and a hang from before it, delivered once it closes, is still reported.
+ * out, and a hang from before it, delivered once it closes, is still reported. The heartbeat is beaten as the dialog closes:
+ * a stall that begins then would otherwise be measured from the last beat before the dialog, and left out with it.
  */
 export function watchdogOutsideDialog(
   dialog: DialogTime,
   create: (deps: EventLoopWatchdogDeps) => EventLoopWatchdog = createEventLoopWatchdog,
 ): (deps: EventLoopWatchdogDeps) => EventLoopWatchdog {
-  return (deps) =>
-    create({
+  return (deps) => {
+    const { scheduler } = deps;
+    return create({
       ...deps,
+      ...(scheduler !== undefined
+        ? {
+            scheduler: {
+              setInterval: (beat: () => void, ms: number): unknown => {
+                dialog.onClose(beat); // the watchdog's one interval is its heartbeat
+                return scheduler.setInterval(beat, ms);
+              },
+              clearInterval: (handle: unknown): void => scheduler.clearInterval(handle),
+            },
+          }
+        : {}),
       onHang: (level, durationMs, startedAt) => {
         if (!dialog.covers(startedAt, startedAt + durationMs)) {
           deps.onHang(level, durationMs, startedAt);
         }
       },
     });
+  };
 }
 
 /**

@@ -398,6 +398,46 @@ describe('the dialog’s time and hang detection', () => {
     expect(onHang.mock.calls).toEqual([['medium', 5_000, 4_000]]);
   });
 
+  it('beats the heartbeat as the dialog closes, so that a hang right after it is its own', () => {
+    const { dialog, at, turn } = time();
+    let beats: BigInt64Array | undefined;
+    let cleared: unknown;
+    const onHang = vi.fn();
+    let receive: ((message: { durationMs: number; at: number }) => void) | undefined;
+    const watchdog = watchdogOutsideDialog(dialog)({
+      thresholds: { fairMs: 3000, mediumMs: 5000, severeMs: 10_000 },
+      onHang,
+      // a heartbeat that never comes due by itself
+      scheduler: {
+        setInterval: () => 'handle',
+        clearInterval: (handle) => {
+          cleared = handle;
+        },
+      },
+      workerFactory: (sab) => {
+        beats = new BigInt64Array(sab);
+        return {
+          on: (_event: 'message', listener: typeof receive) => {
+            receive = listener;
+          },
+          terminate: () => {},
+          unref: () => {},
+        } as never;
+      },
+    });
+    watchdog.start();
+    dialog.opens();
+    at(70_000);
+    expect(beats?.[0]).toBe(10_000n);
+    turn();
+    expect(beats?.[0]).toBe(70_000n);
+    // the application blocks right away: the watchdog measures from that beat, and it is reported
+    receive?.({ durationMs: 3_000, at: 73_000 });
+    expect(onHang).toHaveBeenCalledExactlyOnceWith('fair', 3_000, 70_000);
+    watchdog.stop();
+    expect(cleared).toBe('handle');
+  });
+
   it('makes node’s own watchdog when the application gives none', () => {
     const { dialog } = time();
     const watchdog = watchdogOutsideDialog(dialog)({

@@ -100,7 +100,7 @@ If you pass `app` to `launchMain`, the main process also reports what Electron c
 - A `child_process_gone` system event (`{ type, reason, exitCode, name, serviceName }`, the last two when Electron supplies them; `serviceName` is e.g. `network.mojom.NetworkService`) when a GPU or utility process exits, including a normal exit (`reason: 'clean-exit'`), so filter on `reason` if you only want crashes. It is recorded only while `captureSystemEvents` is on, and the `child-process-gone` listener is removed again by `client.stop()`.
 - `environment.hardware.gpu` from `app.getGPUInfo(gpuInfoType)` (`'basic'` by default). A usable result is kept; a failed read, or a different `gpuInfoType` on a later launch, asks again.
 
-A `relaunch()` from `@bugsee/node` or `@bugsee/bugsee` is not Electron-aware: after it `hardware.gpu` is still served, but `app_metrics`, `child_process_gone` and the power (including `thermal_state` and `cpu_speed_limit`), display and window telemetry below stop until `launchMain` runs again.
+A `relaunch()` from `@bugsee/node` or `@bugsee/bugsee` is not Electron-aware: after it an uncaught exception no longer shows Electron's error dialog, `hardware.gpu` is still served, but `app_metrics`, `child_process_gone` and the power (including `thermal_state` and `cpu_speed_limit`), display and window telemetry below stop until `launchMain` runs again.
 
 ## Power, display and window telemetry
 
