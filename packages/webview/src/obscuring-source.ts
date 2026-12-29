@@ -718,9 +718,7 @@ export function createObscuringSource(opts: {
           }
           // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
           // (an observer hands a real array; the type here is looser only for stand-ins)
-          latchSensitiveReplacements(
-            batch as Parameters<typeof latchSensitiveReplacements>[0],
-          );
+          latchSensitiveReplacements(batch as Parameters<typeof latchSensitiveReplacements>[0]);
           cover?.latched();
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only
           // batch, since a displayed <head> can hold a host (#848). The same pass says whether anything to mask came.
