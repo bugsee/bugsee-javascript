@@ -8,7 +8,33 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-28 — the WebView switch release is commit `486a48545`
 
-Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #1002, #1007, #1008, #1009, #1010, #1012, #1015 and #997. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #983, #997, #1002, #1007, #1008, #1009, #1010, #1012, #1015, #1019, #1020, #1022, #1023 and #1025. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+
+## 2026-12-29 — CI: every job under 5 minutes (#983)
+
+Every job is under 5 min in normal runs (longest 270 s warm, 271 s with a cold build cache; before, 975 to 1049 s). Push to last check on `main` with no other CI running: 738 s, against 1108 s before. Runner minutes rose from about 130 to 155 per run. A `Build dist` job builds once for the others; the instrumentation e2e run as 20 serial and 2 parallel shards planned by `packages/instrumentation-tests/test/e2e-shards.ts`. A new e2e file is picked up by itself, but one that measures time or expects nothing after a fixed wait must be listed in `SERIAL` (otherwise `AMPLE`, with the reason), with its seconds in `test/e2e-times.json`. Long suites are `*.suite.ts` with one file per engine or runtime. Two jobs on `main` went over 300 s in the first runs, both from a slow download on one runner: 340 s (checkout took 122 s) and 309 s (`apt-get update` took 81 s for 7 MB from the Ubuntu mirror). If that recurs within about ten `main` runs, look at a mirror timeout. Not built: installing Playwright's libraries from the cached `.deb` files (about 6 to 8 s a job, not enough for another cache).
+
+## 2026-12-29 — webview: a navigating frame masked until the new document has painted is parked (#965, PR #1016)
+
+Not merged: on a phone it costs more than the gap is worth. Cost on Android 14 (48 loads per build, page main-thread CPU, medians): 20 cross-origin iframes 1541 to 1641 ms, 20 same-origin 1674 to 1755 ms, higher in 6 of 6 rounds; load time no clear difference; cross-origin, messages per load from about 8 to 19. The gap without it: Android, 120 navigations with candidate 4, no field in 7,538 recorded pictures, on the screen three moments of 12 to 30 ms; iOS simulators, 3 of 36 navigations, 10 to 22 ms; idle phone, a busy page not measured. With the third candidate, one navigation of a reused same-origin iframe to an empty page showed the old field in two recorded pictures 79 ms apart. To take it up again: a CPU profile on the phone first, and a way for a frame to know that nothing can be held, so that a first load neither waits nor reports twice. #965 stays open; the last three commits of the PR are unreviewed.
+
+## 2026-12-29 — node: a worker thread's fatal error reaches its parent as without the SDK (#1014, #1023)
+
+In a `worker_threads` worker `@bugsee/node` no longer ends a fatal exception or rejection with `process.exit` (the parent saw no `error` event and could exit 0). It flushes, then throws the value again with no listener left; this also covers a host `uncaughtException` listener that throws on a rejection, and Bun takes the same path. Known differences: a `process.exit` in the worker during the flush ends it with code 1 and no `error` event (as before), and a host `uncaughtExceptionMonitor` sees the value twice.
+
+## 2026-12-29 — electron: the main process's error dialog comes again (#1014, #1025)
+
+The SDK's `uncaughtException` listener had silenced Electron's "A JavaScript error occurred in the main process" dialog. `main-error-dialog.ts` prepends one listener and, when every listener is Electron's (recognised by its source), the SDK's or `node:domain`'s, runs Electron's own with its `process.listenerCount` call answered 1; unrecognised means unchanged. No new public API. The dialog blocks the main process, so hang reports measured while it is up are dropped. No dialog where `process` is frozen, `listenerCount` is replaced, or after `relaunch()` (README). Checked on Electron 30.5.1, 33.4.11, 36.9.5, 37.0.0 and 45.8.2 with `showErrorBox` stubbed (35 scenarios the same with and without the SDK). Re-check on an Electron upgrade: the listener's source markers, and that the dialog still comes within 10 microtask steps. Points 2, 4 and 5 of #1014 are left as they are; the issue is closed.
+
+## 2026-12-29 — electron: a utility process is left as Electron has it on a rejection (#1013, #1019)
+
+Since Electron 37 a utility process survives a promise rejection; that default is set natively and cannot be read from JavaScript, so the SDK goes by the Electron version (unreadable counts as 37+). On 36 and earlier a utility process ignores `--unhandled-rejections` on its command line, which the SDK used to read; `NODE_OPTIONS` is read as left in the process. Main process, plain Node and Bun unchanged. Left as it is: exit 6 instead of 1 with `NODE_OPTIONS=--unhandled-rejections=strict` in a utility process below 37.
+
+## 2026-12-29 — tests: scripted moves, the blocked canvas, and two kept replay recordings
+
+- #979 (#1022): the CI WebKit "late mask" after a stylesheet edit was the runner's engine running no rendering update for about 1 s (timers ran; why is not known). `webview-scripted-moves` now counts a moved field's 300 ms from the first rendering update after the move, fails if none comes within 10 s, and logs the delay (0 to 17 ms locally; look for values above 300 ms in `main`'s logs). Second-move cases added: the only ones that catch a missing re-arm on a changed rect.
+- #1020: `replay-canvas-blocked` waits for the unblocked canvas's event before looking for a blocked one's leak. A draw reaches the recorder's `emit` a timer and an animation frame later, so an e2e that asserts on recorded canvas events waits for one, not a fixed time.
+- bugsee/rrweb#81 (merged): two recordings that a faster replay jump can get wrong are kept as tests.
 
 ## 2026-12-28 — webview: several sub-frame rows in one message (#997, part of #915) — after the switch release
 
