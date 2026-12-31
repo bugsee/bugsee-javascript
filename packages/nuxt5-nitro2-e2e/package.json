@@ -15,7 +15,7 @@
     "@bugsee/vite-plugin": "workspace:*"
   },
   "devDependencies": {
-    "@nuxt/nitropack-server": "5.0.0-alpha.0",
+    "@nuxt/nitropack-server": "5.0.0-alpha.1",
     "nitropack": "^2.14.0",
     "nuxt": "5.0.0-alpha.0",
     "vitest": "^4.1.12"
