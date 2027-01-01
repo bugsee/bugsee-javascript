@@ -16,8 +16,8 @@
     "@bugsee/vite-plugin": "workspace:*"
   },
   "devDependencies": {
-    "@astrojs/node": "^11.2.0",
-    "astro": "^7.5.1",
+    "@astrojs/node": "^11.2.3",
+    "astro": "^7.5.4",
     "tsx": "4.23.16",
     "vitest": "^4.1.12"
   }
