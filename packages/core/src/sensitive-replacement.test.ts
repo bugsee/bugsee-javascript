@@ -3582,3 +3582,165 @@ describe('what the books keep as adds arrive and are pushed out', () => {
     expect(held).toBe(65 + 1024 + 1);
   });
 });
+
+describe('a wrapper matched by its place, then moved', () => {
+  const form = () => make('form', {}, [input({ type: 'text' }), secret()]);
+  /** What a browser reports for `to.append(node)`: it leaves, then it comes. */
+  const move = (from: Fake, to: Fake, node: Fake) => [removal(from, node), addition(to, node)];
+  const appForm = (...fields: Fake[]) => make('form', {}, fields);
+
+  for (const where of ['another place a secret left', 'the same place'] as const) {
+    it(`an input it was given on the way is latched when it comes to ${where}`, () => {
+      const first = div();
+      const then = where === 'the same place' ? first : div();
+      const wrapper = div();
+      latchSensitiveReplacements([addition(first, wrapper)]);
+      latchSensitiveReplacements([removal(first, form())]); // matched here, holding nothing yet
+      latchSensitiveReplacements([removal(first, wrapper)]);
+      const next = input({ type: 'text' });
+      wrapper.inner.push(next);
+      latchSensitiveReplacements([removal(then, form()), addition(then, wrapper)]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+  }
+
+  it('each input given to it between moves is latched, and only once (a later move renews nothing)', () => {
+    const parent = div();
+    const wrapper = appForm(input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, wrapper)]);
+    advance(300);
+    const second = input({ type: 'text' });
+    wrapper.inner.push(second);
+    latchSensitiveReplacements(move(parent, parent, wrapper));
+    expect(isLatchedSensitiveInput(second)).toBe(true);
+    for (let i = 0; i < 4; i += 1) {
+      advance(500);
+      latchSensitiveReplacements(move(parent, parent, wrapper));
+    }
+    advance(1); // 2001 ms after the second was taken
+    expect(isLatchedSensitiveInput(second)).toBe(false);
+  });
+
+  it('a lone field lost where it stands now latches it for good', () => {
+    const [first, second] = [div(), div()];
+    const next = input({ type: 'text' });
+    const wrapper = div(next);
+    latchSensitiveReplacements([addition(first, wrapper)]);
+    latchSensitiveReplacements([removal(first, form())]); // a lease, for the first place
+    latchSensitiveReplacements(move(first, second, wrapper));
+    latchSensitiveReplacements([removal(second, form())]); // a lease again, for the second
+    latchSensitiveReplacements([removal(second, secret())]); // the toggle
+    advance(2500);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it("an app's form that replaced a login is released on time, though it was moved in its place", () => {
+    const parent = div();
+    const fields = [input({ type: 'text', name: 'city' }), input({ type: 'text' })];
+    const app = appForm(...fields);
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, app)]);
+    advance(300);
+    latchSensitiveReplacements(move(parent, parent, app));
+    expect(fields.map((f) => isLatchedSensitiveInput(f))).toEqual([true, true]);
+    advance(1701); // 2001 ms after the swap
+    expect(fields.map((f) => isLatchedSensitiveInput(f))).toEqual([false, false]);
+  });
+
+  it('the same when two observers report the swap and the move in one batch each', () => {
+    const parent = div();
+    const field = input({ type: 'text', name: 'city' });
+    const app = appForm(field);
+    const batch = [removal(parent, form()), addition(parent, app), ...move(parent, parent, app)];
+    latchSensitiveReplacements(batch);
+    latchSensitiveReplacements(batch);
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+    advance(2001);
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+
+  it('once looked at where it came to, it is not read again by the calls that follow', () => {
+    const parent = div();
+    const app = appForm(input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, app)]);
+    latchSensitiveReplacements(move(parent, parent, app));
+    const read = vi.spyOn(app, 'querySelectorAll' as never);
+    latchSensitiveReplacements([]);
+    expect(read).not.toHaveBeenCalled();
+    latchSensitiveReplacements(move(parent, parent, app));
+    expect(read).toHaveBeenCalled(); // (the spy does see a look)
+  });
+
+  it('every input given to it in one move is latched', () => {
+    const parent = div();
+    const app = appForm(input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, app)]);
+    const given = [input({ type: 'text' }), input({ type: 'text' })];
+    app.inner.push(...given);
+    latchSensitiveReplacements(move(parent, parent, app));
+    expect(given.map((f) => isLatchedSensitiveInput(f))).toEqual([true, true]);
+  });
+
+  it('a field taken out and put back while the form was away is not a new one: it is released on time', () => {
+    const parent = div();
+    const city = input({ type: 'text', name: 'city' });
+    const app = appForm(input({ type: 'text', name: 'zip' }), city);
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, app)]);
+    advance(200);
+    latchSensitiveReplacements([removal(parent, app)]);
+    app.inner.splice(app.inner.indexOf(city), 1);
+    latchSensitiveReplacements([addition(parent, app)]);
+    advance(200);
+    latchSensitiveReplacements([removal(parent, app)]);
+    app.inner.push(city);
+    latchSensitiveReplacements([addition(parent, app)]);
+    expect(isLatchedSensitiveInput(city)).toBe(true);
+    advance(1601); // 2001 ms after the swap
+    expect(isLatchedSensitiveInput(city)).toBe(false);
+  });
+
+  it('a lone field lost where it stood FIRST still has it judged again, after the loss at its new place has expired', () => {
+    const [first, second] = [div(), div()];
+    const pin = input({ type: 'text', name: 'pin' });
+    const wrapper = appForm(input({ type: 'text' }), pin);
+    latchSensitiveReplacements([
+      removal(first, form()),
+      removal(second, form()),
+      addition(first, wrapper),
+    ]);
+    advance(300);
+    latchSensitiveReplacements([addition(second, wrapper)]);
+    advance(850); // the loss at the second place has expired, the wrapper is still remembered
+    latchSensitiveReplacements([removal(first, input({ type: 'password', name: 'pin' }))]);
+    advance(1500);
+    expect(isLatchedSensitiveInput(pin)).toBe(true);
+  });
+
+  it('pushed out of the books, it leaves its trace where it stood last: an input it is given there is latched', () => {
+    const [first, second] = [div(), div()];
+    const wrapper = div();
+    latchSensitiveReplacements([removal(first, form()), addition(first, wrapper)]);
+    advance(500);
+    latchSensitiveReplacements([removal(second, form()), ...move(first, second, wrapper)]);
+    (wrapper as unknown as { parentNode: unknown }).parentNode = second;
+    for (let i = 0; i < 17; i += 1) {
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+    }
+    advance(600); // the loss at the first place has expired, the one at the second has not
+    const next = input({ type: 'text' });
+    (next as unknown as { parentNode: unknown }).parentNode = wrapper;
+    latchSensitiveReplacements([addition(wrapper, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('moved again and again it does not stay masked', () => {
+    const parent = div();
+    const field = input({ type: 'text' });
+    const app = appForm(field);
+    latchSensitiveReplacements([removal(parent, form()), addition(parent, app)]);
+    for (let i = 0; i < 20; i += 1) {
+      advance(200);
+      latchSensitiveReplacements(move(parent, parent, app));
+    }
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+});

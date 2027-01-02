@@ -362,6 +362,12 @@ interface Added {
   /** Matched by its place under a LEASE (not a toggle's verdict), and where: a later call that says the loss was a lone field judges it again. */
   leased?: boolean;
   lostAt?: unknown;
+  /**
+   * Under a lease: every input taken from it so far (one that leaves and comes back is not new: its lease is not renewed), and every
+   * place it was matched in (a lone field lost at ANY of them has it judged again, wherever it stands by then).
+   */
+  taken?: unknown[];
+  places?: unknown[];
 }
 /** What a call's removals took from one parent: were they ALL field rows (see isFieldRow), and how many secret fields were there? */
 interface Loss {
@@ -866,7 +872,21 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
       isFieldRow(entry.node) &&
       textControlCount(entry.node) <= loss.controls;
     if (entry.leased === true && !forGood) {
-      entry.done = true; // judged again: it is still not a toggle's add. Re-judging only UPGRADES; the lease is not renewed
+      // judged again (a lone field was lost here, or it was moved): it is still not a toggle's add. Re-judging only UPGRADES; the
+      // lease is not renewed, or a form that is moved about would stay masked. An input it was given since has no lease yet
+      const taken = entry.taken as unknown[];
+      for (const input of inputs) {
+        if (!taken.includes(input)) {
+          taken.push(input);
+          take(mem, input, now);
+        }
+      }
+      const places = entry.places as unknown[];
+      if (!places.includes(lostAt)) {
+        places.push(lostAt);
+      }
+      entry.done = true;
+      entry.lostAt = lostAt;
       return;
     }
     for (const input of inputs) {
@@ -874,6 +894,8 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
     }
     entry.done = true;
     entry.leased = !forGood;
+    entry.taken = inputs;
+    entry.places = [lostAt];
     entry.lostAt = lostAt;
     return;
   }
@@ -1009,7 +1031,10 @@ export function latchSensitiveReplacements(
   }
   for (const entry of mem.adds.values()) {
     // an add matched earlier under a lease (it came first, or the earlier loss was a form's) is judged again by a lone verdict
-    if (entry.leased === true && batchLoss.get(entry.lostAt)?.lone === true) {
+    if (
+      entry.leased === true &&
+      entry.places?.some((place) => batchLoss.get(place)?.lone === true) === true
+    ) {
       entry.done = false;
     }
   }
